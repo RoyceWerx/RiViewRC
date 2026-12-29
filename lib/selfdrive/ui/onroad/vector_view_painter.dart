@@ -1908,16 +1908,20 @@ class FsdVectorViewPainter extends CustomPainter {
     if (blinkOn && (leftTurn || rightTurn) && !nightStealth) {
       final tSide = leftTurn ? -1.0 : 1.0;
       final amberBounce = poly([
-        (tSide * 0.55, 0.02, 0.35),
-        (tSide * 1.55, 0.02, 0.35),
-        (tSide * 2.05, 0.02, -1.9),
-        (tSide * 0.65, 0.02, -1.9),
+        (tSide * 0.52, 0.02, 0.12),
+        (tSide * 1.18, 0.02, 0.12),
+        (tSide * 1.38, 0.02, -1.35),
+        (tSide * 0.56, 0.02, -1.35),
       ], grounded: true);
       canvas.drawPath(
         amberBounce,
         Paint()
-          ..color = const Color(0x42FFA800)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12),
+          ..shader = ui.Gradient.linear(
+            p3(tSide * 0.85, 0.02, 0.08, grounded: true),
+            p3(tSide * 1.05, 0.02, -1.35, grounded: true),
+            const [Color(0x32FF9500), Color(0x00FF9500)],
+          )
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 14),
       );
     }
 
@@ -2572,9 +2576,9 @@ class FsdVectorViewPainter extends CustomPainter {
   static const double _r1sLightbarXL = 0.062;
   static const double _r1sLightbarXR = 0.940;
   static const double _r1sChmslY = 0.034;
-  static const double _r1sMirrorY = 0.150;
-  static const double _r1sMirrorLX = 0.082;
-  static const double _r1sMirrorRX = 0.918;
+  static const double _r1sMirrorY = 0.165;
+  static const double _r1sMirrorLX = 0.112;
+  static const double _r1sMirrorRX = 0.888;
   static const double _r1sContactY = 0.986;
 
   /// Photorealistic studio-rendered 2022 Rivian R1S (Gen 1, Red Canyon) sprite
@@ -2735,14 +2739,14 @@ class FsdVectorViewPainter extends CustomPainter {
       if (leftTurn) {
         amber(lbL, lbL.translate(corner, 0), lbThick);
         final m = sp(_r1sMirrorLX, _r1sMirrorY);
-        amber(m.translate(-dst.width * 0.035, dst.height * 0.012),
-            m.translate(dst.width * 0.035, dst.height * 0.012), lbThick * 0.7);
+        amber(m.translate(-dst.width * 0.020, 0.0),
+            m.translate(dst.width * 0.020, 0.0), lbThick * 0.52);
       }
       if (rightTurn) {
         amber(lbR.translate(-corner, 0), lbR, lbThick);
         final m = sp(_r1sMirrorRX, _r1sMirrorY);
-        amber(m.translate(-dst.width * 0.035, dst.height * 0.012),
-            m.translate(dst.width * 0.035, dst.height * 0.012), lbThick * 0.7);
+        amber(m.translate(-dst.width * 0.020, 0.0),
+            m.translate(dst.width * 0.020, 0.0), lbThick * 0.52);
       }
     }
 
