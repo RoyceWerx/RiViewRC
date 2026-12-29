@@ -26,6 +26,16 @@ class NavGuidedState {
   bool geometryValid;
   bool aboutToFire;
 
+  /// PR #9 route source stamp: "rivian_google_maps" | "mapbox_fallback" | "".
+  String routeSource;
+
+  /// PR #10 hold reason: "" / "none" | "blindspot" | "road_edge" |
+  /// "speed_high" | "driver_override" | "stale_nav".
+  String blockReason;
+
+  /// PR #10 highway-exit lane prep active.
+  bool lanePrepActive;
+
   NavGuidedState({
     this.enabled = false,
     this.active = false,
@@ -38,7 +48,31 @@ class NavGuidedState {
     this.turnAngleDeg = 0.0,
     this.geometryValid = false,
     this.aboutToFire = false,
+    this.routeSource = '',
+    this.blockReason = '',
+    this.lanePrepActive = false,
   });
+
+  /// Route source classification for the compact nav pill.
+  NavRouteSource get routeSourceKind => parseRouteSource(routeSource);
+
+  /// Normalized hold reason ('' when none / unknown).
+  String get blockReasonKey => normalizeBlockReason(blockReason);
+
+  /// True when a maneuver is being held for a known reason.
+  bool get isBlocked => blockReasonKey.isNotEmpty;
+
+  /// True when the exit target-lane carpet should be drawn.
+  bool get showLanePrepCarpet =>
+      lanePrepActive &&
+      (maneuverKind == NavManeuverKind.exit ||
+          maneuverKind == NavManeuverKind.none);
+
+  /// True when the compact route-status pill has anything to show.
+  bool get hasRouteStatus =>
+      routeSourceKind != NavRouteSource.unknown ||
+      isBlocked ||
+      lanePrepActive;
 
   /// True when the planned path should get a turn-intent tint.
   bool get showPathHighlight =>
@@ -57,6 +91,9 @@ class NavGuidedState {
     turnAngleDeg = 0.0;
     geometryValid = false;
     aboutToFire = false;
+    routeSource = '';
+    blockReason = '';
+    lanePrepActive = false;
   }
 
   NavGuidedState copy() => NavGuidedState(
@@ -71,6 +108,9 @@ class NavGuidedState {
         turnAngleDeg: turnAngleDeg,
         geometryValid: geometryValid,
         aboutToFire: aboutToFire,
+        routeSource: routeSource,
+        blockReason: blockReason,
+        lanePrepActive: lanePrepActive,
       );
 }
 
@@ -85,6 +125,10 @@ class JetlinkState {
   int drops;
   String transport;
 
+  /// Optional active engine tag (e.g. "Springbock-stock" / "Springbock-v3"),
+  /// present only when the Jetson A/B slot telemetry publishes it.
+  String activeModelTag;
+
   JetlinkState({
     this.present = false,
     this.bigActive = false,
@@ -93,6 +137,7 @@ class JetlinkState {
     this.frameTimeMs = 0.0,
     this.drops = 0,
     this.transport = '',
+    this.activeModelTag = '',
   });
 
   void clear() {
@@ -103,6 +148,17 @@ class JetlinkState {
     frameTimeMs = 0.0;
     drops = 0;
     transport = '';
+    activeModelTag = '';
+  }
+
+  /// Best active-model tag for Flag Moment export ('' when Jetlink absent).
+  String get activeModelLabel {
+    if (!present) return '';
+    if (activeModelTag.isNotEmpty) return activeModelTag;
+    if (fallbackActive && !bigActive) {
+      return modelName.isNotEmpty ? modelName : 'Chronos';
+    }
+    return modelName.isNotEmpty ? modelName : 'Springbock';
   }
 
   JetlinkState copy() => JetlinkState(
@@ -113,6 +169,7 @@ class JetlinkState {
         frameTimeMs: frameTimeMs,
         drops: drops,
         transport: transport,
+        activeModelTag: activeModelTag,
       );
 }
 
@@ -222,6 +279,15 @@ void applyNavGuidedMap(NavGuidedState target, Map<String, dynamic>? data) {
   target.maneuverKind = parseManeuverKind(data['maneuverKind']);
   target.maneuverDirection = parseManeuverDirection(data['maneuverDirection']);
 
+  // PR #9 routeSource + PR #10 blockReason / lanePrepActive (camel or snake).
+  final src = _firstKey(data, const ['routeSource', 'route_source']);
+  target.routeSource = src is String ? src.trim() : '';
+  target.blockReason =
+      normalizeBlockReason(_firstKey(data, const ['blockReason', 'block_reason']));
+  target.lanePrepActive = _bool(
+    _firstKey(data, const ['lanePrepActive', 'lane_prep_active']),
+  );
+
   // Prefer targetSpeed; fall back to vTarget (both m/s).
   if (data.containsKey('targetSpeed')) {
     target.targetSpeedMs = _num(data['targetSpeed']);
@@ -246,6 +312,122 @@ void applyJetlinkMap(JetlinkState target, Map<String, dynamic>? data) {
   target.frameTimeMs = _num(data['frameTimeMs']);
   target.drops = _int(data['drops']);
   target.transport = (data['transport'] as String?)?.trim() ?? '';
+  final tag = data['activeModel'] ??
+      data['activeModelTag'] ??
+      data['activePlan'] ??
+      data['modelTag'];
+  target.activeModelTag = tag is String ? tag.trim() : '';
+}
+
+// -- PR #9 / PR #10 route source + hold reason --
+
+/// Where the active nav route came from.
+enum NavRouteSource { unknown, rivianMaps, mapbox }
+
+NavRouteSource parseRouteSource(dynamic raw) {
+  if (raw is! String) return NavRouteSource.unknown;
+  final s = raw.trim().toLowerCase();
+  if (s.isEmpty) return NavRouteSource.unknown;
+  if (s == 'rivian_google_maps' ||
+      s == 'rivian' ||
+      s == 'rivian_maps' ||
+      s == 'google_maps') {
+    return NavRouteSource.rivianMaps;
+  }
+  if (s == 'mapbox_fallback' || s == 'mapbox') return NavRouteSource.mapbox;
+  return NavRouteSource.unknown;
+}
+
+/// Short pill label for the route source, or '' when unknown.
+String routeSourceLabel(NavRouteSource src) => switch (src) {
+      NavRouteSource.rivianMaps => 'Rivian Maps',
+      NavRouteSource.mapbox => 'Mapbox',
+      NavRouteSource.unknown => '',
+    };
+
+const List<String> kNavBlockReasons = [
+  'blindspot',
+  'road_edge',
+  'speed_high',
+  'driver_override',
+  'stale_nav',
+];
+
+/// Normalize blockReason (string or int enum) to a known key, '' for none.
+String normalizeBlockReason(dynamic raw) {
+  if (raw == null) return '';
+  if (raw is num) {
+    final i = raw.toInt();
+    // 0 = none, then kNavBlockReasons order (proposal ordering).
+    if (i <= 0 || i > kNavBlockReasons.length) return '';
+    return kNavBlockReasons[i - 1];
+  }
+  if (raw is! String) return '';
+  var s = raw.trim().toLowerCase().replaceAll('-', '_').replaceAll(' ', '_');
+  if (s.isEmpty || s == 'none' || s == '0') return '';
+  switch (s) {
+    case 'bsm':
+    case 'blind_spot':
+    case 'blindspot_occupied':
+      s = 'blindspot';
+    case 'roadedge':
+    case 'road_edge_blocked':
+      s = 'road_edge';
+    case 'speed':
+    case 'too_fast':
+      s = 'speed_high';
+    case 'override':
+    case 'driver':
+      s = 'driver_override';
+    case 'stale':
+    case 'nav_stale':
+      s = 'stale_nav';
+  }
+  return kNavBlockReasons.contains(s) ? s : '';
+}
+
+/// Single-line hold tag for the nav pill, '' when not blocked.
+String formatNavBlockReasonTag(NavGuidedState ng) {
+  switch (ng.blockReasonKey) {
+    case 'blindspot':
+      return 'Waiting · Blind Spot';
+    case 'road_edge':
+      return 'Waiting · Road Edge';
+    case 'speed_high':
+      return 'Slow to turn';
+    case 'driver_override':
+      return 'Paused · Driver';
+    case 'stale_nav':
+      return 'Waiting · Nav Stale';
+    default:
+      return '';
+  }
+}
+
+/// Lane-prep tag, e.g. `Prep right lane` ('' when lane prep inactive).
+String formatLanePrepTag(NavGuidedState ng) {
+  if (!ng.lanePrepActive) return '';
+  final side = switch (ng.maneuverDirection) {
+    NavManeuverDirection.left => ' left',
+    NavManeuverDirection.right => ' right',
+    NavManeuverDirection.none => '',
+  };
+  return 'Prep$side lane';
+}
+
+/// Maneuver type string for Flag Moment export.
+String maneuverKindExportName(NavManeuverKind kind) => switch (kind) {
+      NavManeuverKind.turn => 'turn',
+      NavManeuverKind.exit => 'exit',
+      NavManeuverKind.roundabout => 'roundabout',
+      NavManeuverKind.none => '',
+    };
+
+dynamic _firstKey(Map<String, dynamic> data, List<String> keys) {
+  for (final k in keys) {
+    if (data.containsKey(k)) return data[k];
+  }
+  return null;
 }
 
 // -- HUD formatting --

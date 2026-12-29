@@ -55,6 +55,11 @@ class _DemoModeScreenState extends State<DemoModeScreen>
   bool _barOpen = true;
   bool _chronosFallback = false;
   bool _blinkerFlicked = false;
+  // Demo previews for PR #9 route source + PR #10 lane prep / hold reasons.
+  int _routeSourceIdx = 0; // 0 Rivian Maps, 1 Mapbox fallback, 2 hidden
+  bool _exitLanePrep = false;
+  bool _bsmBlocksExit = false;
+  int _blockReasonIdx = 0; // cycles non-exit hold reasons
   double _scenarioT = 0;
   int _latencyTick = 0;
   Duration _lastElapsed = Duration.zero;
@@ -116,6 +121,32 @@ class _DemoModeScreenState extends State<DemoModeScreen>
   void _flickBlinker() {
     if (_scenario != DemoScenario.blinkerConfirm || _blinkerFlicked) return;
     setState(() => _blinkerFlicked = true);
+    _applyScenario();
+  }
+
+  void _cycleRouteSource() {
+    setState(() => _routeSourceIdx = (_routeSourceIdx + 1) % 3);
+    _applyScenario();
+  }
+
+  void _toggleExitLanePrep() {
+    setState(() {
+      _exitLanePrep = !_exitLanePrep;
+      if (!_exitLanePrep) _bsmBlocksExit = false;
+    });
+    _applyScenario();
+  }
+
+  void _toggleBsmBlocksExit() {
+    setState(() {
+      _bsmBlocksExit = !_bsmBlocksExit;
+      if (_bsmBlocksExit) _exitLanePrep = true;
+    });
+    _applyScenario();
+  }
+
+  void _cycleBlockReason() {
+    setState(() => _blockReasonIdx = (_blockReasonIdx + 1) % 4);
     _applyScenario();
   }
 
@@ -382,9 +413,45 @@ class _DemoModeScreenState extends State<DemoModeScreen>
     s.steeringAngleDeg = (curve * 28.0 + exitShift * 2.1 + wave) * personalityGain;
     s.lateralG = ((curve * 0.24 + exitShift * 0.025) * personalityGain).clamp(-0.6, 0.6);
 
+    _applyNavPreview(s);
     _fillGeometry(s, curve: curve, curveStart: curveStart, exitShift: exitShift);
     _applyJetlink(s);
     s.notifyNow();
+  }
+
+  /// Overlay demo route source, exit lane prep and hold reasons.
+  void _applyNavPreview(UIState s) {
+    final ng = s.navGuided;
+    ng.routeSource = switch (_routeSourceIdx) {
+      0 => 'rivian_google_maps',
+      1 => 'mapbox_fallback',
+      _ => '',
+    };
+    ng.lanePrepActive = false;
+    ng.blockReason = '';
+
+    final exitContext = _scenario == DemoScenario.highwayExit || _exitLanePrep;
+    if (_exitLanePrep || _bsmBlocksExit) {
+      ng.enabled = true;
+      ng.lanePrepActive = true;
+      if (ng.maneuverKind == NavManeuverKind.none) {
+        ng.maneuverKind = NavManeuverKind.exit;
+        ng.maneuverDirection = NavManeuverDirection.right;
+        ng.maneuverDistance = 420.0;
+      }
+    }
+    if (_bsmBlocksExit && exitContext) {
+      ng.blockReason = 'blindspot';
+      if (ng.maneuverDirection == NavManeuverDirection.left) {
+        s.leftBlindspot = true;
+      } else {
+        s.rightBlindspot = true;
+      }
+    } else if (_blockReasonIdx > 0) {
+      ng.enabled = true;
+      ng.blockReason = const ['', 'road_edge', 'speed_high', 'stale_nav']
+          [_blockReasonIdx];
+    }
   }
 
   void _applyJetlink(UIState s) {
@@ -463,7 +530,7 @@ class _DemoModeScreenState extends State<DemoModeScreen>
               uxController: _uxController,
               uxSource: 'demo',
               scenarioLabel: _scenario.label,
-              uxBottomInset: _barOpen ? 136 : 56,
+              uxBottomInset: _barOpen ? 184 : 56,
               vectorAnimPhase: _clock.value,
               background: AnimatedBuilder(
                 animation: _clock,
@@ -510,6 +577,14 @@ class _DemoModeScreenState extends State<DemoModeScreen>
                 scenario: _scenario,
                 chronosFallback: _chronosFallback,
                 blinkerFlicked: _blinkerFlicked,
+                routeSourceIdx: _routeSourceIdx,
+                exitLanePrep: _exitLanePrep,
+                bsmBlocksExit: _bsmBlocksExit,
+                blockReasonIdx: _blockReasonIdx,
+                onRouteSource: _cycleRouteSource,
+                onExitLanePrep: _toggleExitLanePrep,
+                onBsmBlocksExit: _toggleBsmBlocksExit,
+                onBlockReason: _cycleBlockReason,
                 onToggle: () => setState(() => _barOpen = !_barOpen),
                 onSelect: _select,
                 onJetlink: _toggleJetlink,
@@ -527,20 +602,36 @@ class _ScenarioBar extends StatelessWidget {
   final DemoScenario scenario;
   final bool chronosFallback;
   final bool blinkerFlicked;
+  final int routeSourceIdx;
+  final bool exitLanePrep;
+  final bool bsmBlocksExit;
+  final int blockReasonIdx;
   final VoidCallback onToggle;
   final ValueChanged<DemoScenario> onSelect;
   final VoidCallback onJetlink;
   final VoidCallback onFlickBlinker;
+  final VoidCallback onRouteSource;
+  final VoidCallback onExitLanePrep;
+  final VoidCallback onBsmBlocksExit;
+  final VoidCallback onBlockReason;
 
   const _ScenarioBar({
     required this.open,
     required this.scenario,
     required this.chronosFallback,
     required this.blinkerFlicked,
+    required this.routeSourceIdx,
+    required this.exitLanePrep,
+    required this.bsmBlocksExit,
+    required this.blockReasonIdx,
     required this.onToggle,
     required this.onSelect,
     required this.onJetlink,
     required this.onFlickBlinker,
+    required this.onRouteSource,
+    required this.onExitLanePrep,
+    required this.onBsmBlocksExit,
+    required this.onBlockReason,
   });
 
   @override
@@ -644,6 +735,56 @@ class _ScenarioBar extends StatelessWidget {
                             onTap: onFlickBlinker,
                           ),
                         ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _Chip(
+                          key: const Key('demo-route-source'),
+                          label: switch (routeSourceIdx) {
+                            0 => 'Route: Rivian Maps',
+                            1 => 'Route: Mapbox fallback',
+                            _ => 'Route: none',
+                          },
+                          selected: routeSourceIdx != 2,
+                          accent: routeSourceIdx == 1
+                              ? const Color(0xFFE8A838)
+                              : const Color(0xFF2EC4B6),
+                          onTap: onRouteSource,
+                        ),
+                        const SizedBox(width: 8),
+                        _Chip(
+                          key: const Key('demo-exit-lane-prep'),
+                          label: 'Exit lane prep',
+                          selected: exitLanePrep,
+                          accent: const Color(0xFF2EC4B6),
+                          onTap: onExitLanePrep,
+                        ),
+                        const SizedBox(width: 8),
+                        _Chip(
+                          key: const Key('demo-bsm-blocked-exit'),
+                          label: 'BSM blocks exit',
+                          selected: bsmBlocksExit,
+                          accent: const Color(0xFFFF6E40),
+                          onTap: onBsmBlocksExit,
+                        ),
+                        const SizedBox(width: 8),
+                        _Chip(
+                          key: const Key('demo-block-reason'),
+                          label: switch (blockReasonIdx) {
+                            1 => 'Hold: Road Edge',
+                            2 => 'Hold: Speed High',
+                            3 => 'Hold: Nav Stale',
+                            _ => 'Hold: none',
+                          },
+                          selected: blockReasonIdx != 0,
+                          accent: const Color(0xFFFFC46B),
+                          onTap: onBlockReason,
+                        ),
                       ],
                     ),
                   ),

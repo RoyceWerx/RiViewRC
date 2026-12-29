@@ -249,6 +249,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
           animPhase: externalPhase,
           nightStealth: nightStealth,
           bottomClearance: bottomClearance,
+          showCurbMargin: ux?.curbMarginEnabled ?? false,
         ),
       );
     }
@@ -263,6 +264,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
           animPhase: 0.0,
           nightStealth: nightStealth,
           bottomClearance: bottomClearance,
+          showCurbMargin: ux?.curbMarginEnabled ?? false,
         ),
       );
     }
@@ -277,6 +279,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
           animPhase: clock.value,
           nightStealth: nightStealth,
           bottomClearance: bottomClearance,
+          showCurbMargin: ux?.curbMarginEnabled ?? false,
         ),
       ),
     );

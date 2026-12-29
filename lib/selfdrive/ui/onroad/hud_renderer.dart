@@ -6,6 +6,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
+import 'package:opview/selfdrive/ui/onroad/nav_status_tag.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 // -- constants (hud_renderer.py) --
@@ -86,6 +87,7 @@ class HudRenderer extends StatelessWidget {
         if (!nightStealth && uiState.isCruiseAvailable) _setSpeedBox(),
         _currentSpeed(),
         ..._navGuidedCues(),
+        ..._routeStatusPill(),
         if (!nightStealth && !hideJetlinkPill && formatJetlinkStatusPill(uiState.jetlink) != null)
           _jetlinkPill(),
       ],
@@ -291,12 +293,39 @@ class HudRenderer extends StatelessWidget {
     }
   }
 
+  /// Compact route-status pill (Rivian Maps / Mapbox dot, hold reason, lane
+  /// prep) shown only when no nav cue pill is on screen. The blinker-confirm
+  /// pill (AlertRenderer) and the slowdown / pre-action pills carry it inline.
+  List<Widget> _routeStatusPill() {
+    final ng = uiState.navGuided;
+    if (!ng.hasRouteStatus) return const [];
+    if (navGuidedHudMode(ng) != NavGuidedHudMode.none) return const [];
+    // Full-screen stock alerts own the surface.
+    if (uiState.alertSize == 3) return const [];
+    return [
+      Positioned(
+        top: _cueTop * scale,
+        left: 80 * scale,
+        right: 80 * scale,
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: NavRouteStatusPill(
+            navGuided: ng,
+            scale: scale,
+            nightStealth: nightStealth,
+          ),
+        ),
+      ),
+    ];
+  }
+
   Widget _centeredPill({
     required String text,
     required Color fill,
     required Color border,
     required bool pulse,
   }) {
+    final ng = uiState.navGuided;
     return Positioned(
       top: _cueTop * scale,
       left: 80 * scale,
@@ -313,6 +342,13 @@ class HudRenderer extends StatelessWidget {
           padV: _pillPadV,
           radius: _pillRadius,
           pulse: pulse,
+          footer: ng.hasRouteStatus
+              ? NavRouteStatusRow(
+                  navGuided: ng,
+                  scale: scale,
+                  nightStealth: nightStealth,
+                )
+              : null,
         ),
       ),
     );
@@ -352,6 +388,9 @@ class _HudPill extends StatefulWidget {
   final double radius;
   final bool pulse;
 
+  /// Optional compact status row drawn under [text] inside the same pill.
+  final Widget? footer;
+
   const _HudPill({
     required this.text,
     required this.fill,
@@ -362,6 +401,7 @@ class _HudPill extends StatefulWidget {
     required this.padV,
     required this.radius,
     required this.pulse,
+    this.footer,
   });
 
   @override
@@ -439,19 +479,28 @@ class _HudPillState extends State<_HudPill> with SingleTickerProviderStateMixin 
           ),
         ],
       ),
-      child: Text(
-        widget.text,
-        textAlign: TextAlign.center,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          color: HudColors.white,
-          fontSize: widget.fontSize * widget.scale,
-          fontWeight: FontWeight.w600,
-          fontFeatures: const [FontFeature.tabularFigures()],
-          height: 1.15,
-          letterSpacing: 0.25,
-        ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            widget.text,
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: HudColors.white,
+              fontSize: widget.fontSize * widget.scale,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              height: 1.15,
+              letterSpacing: 0.25,
+            ),
+          ),
+          if (widget.footer != null) ...[
+            SizedBox(height: 5 * widget.scale),
+            widget.footer!,
+          ],
+        ],
       ),
     );
 

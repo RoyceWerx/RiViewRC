@@ -54,6 +54,7 @@ class HudUxController extends ChangeNotifier {
   bool _nightStealthEnabled = false;
   bool _quickDockOpen = false;
   bool _telemetryStripOpen = true;
+  bool _curbMarginEnabled = false;
 
   NavTriggerMode _triggerMode = NavTriggerMode.blinkerConfirm;
   DrivingPersonality _personality = DrivingPersonality.standard;
@@ -78,6 +79,9 @@ class HudUxController extends ChangeNotifier {
   bool get nightStealthEnabled => _nightStealthEnabled;
   bool get quickDockOpen => _quickDockOpen;
   bool get telemetryStripOpen => _telemetryStripOpen;
+
+  /// Optional 3D road-edge clearance overlay (off by default).
+  bool get curbMarginEnabled => _curbMarginEnabled;
 
   NavTriggerMode get triggerMode => _triggerMode;
   DrivingPersonality get personality => _personality;
@@ -127,6 +131,7 @@ class HudUxController extends ChangeNotifier {
     if (_nightStealthEnabled) {
       // Strip extra chrome when entering Night Stealth
       _quickDockOpen = false;
+      _curbMarginEnabled = false;
     }
     notifyListeners();
   }
@@ -136,6 +141,7 @@ class HudUxController extends ChangeNotifier {
     _nightStealthEnabled = enabled;
     if (_nightStealthEnabled) {
       _quickDockOpen = false;
+      _curbMarginEnabled = false;
     }
     notifyListeners();
   }
@@ -148,6 +154,17 @@ class HudUxController extends ChangeNotifier {
   void setQuickDockOpen(bool open) {
     if (_quickDockOpen == open) return;
     _quickDockOpen = open;
+    notifyListeners();
+  }
+
+  void toggleCurbMargin() {
+    _curbMarginEnabled = !_curbMarginEnabled;
+    notifyListeners();
+  }
+
+  void setCurbMargin(bool enabled) {
+    if (_curbMarginEnabled == enabled) return;
+    _curbMarginEnabled = enabled;
     notifyListeners();
   }
 
@@ -208,6 +225,7 @@ class HudUxController extends ChangeNotifier {
             ? uiState.jetlink.modelName
             : 'Springbock');
     final cue = _currentManeuverCue(uiState);
+    final ng = uiState.navGuided;
     return flaggedMoments.flagMoment(
       source: source,
       route: uiState.routeName,
@@ -219,6 +237,13 @@ class HudUxController extends ChangeNotifier {
       lateralG: uiState.lateralG,
       triggerMode: _triggerMode.label,
       maneuverCue: cue,
+      routeSource: ng.routeSource,
+      blockReason: ng.blockReasonKey,
+      lanePrepActive: ng.lanePrepActive,
+      maneuverType: maneuverKindExportName(ng.maneuverKind),
+      maneuverDistanceM: ng.maneuverDistance,
+      activeModel: uiState.jetlink.activeModelLabel,
+      notes: scenario.isNotEmpty ? 'scenario=$scenario' : '',
       now: now,
     );
   }

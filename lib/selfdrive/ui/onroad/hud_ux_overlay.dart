@@ -572,6 +572,9 @@ class _FlagMomentCluster extends StatelessWidget {
         if (activeMoment != null) ...[
           Container(
             key: const Key('flag-quick-tag-bar'),
+            constraints: BoxConstraints(
+              maxWidth: max(220.0, MediaQuery.of(context).size.width * 0.62),
+            ),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             decoration: BoxDecoration(
               color: const Color(0xEB0B1220),
@@ -590,6 +593,12 @@ class _FlagMomentCluster extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 6),
+                Flexible(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
                 for (final tag in kFlagMomentQuickTags) ...[
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
@@ -622,6 +631,10 @@ class _FlagMomentCluster extends StatelessWidget {
                     ),
                   ),
                 ],
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -876,6 +889,15 @@ class _QuickControlDock extends StatelessWidget {
                       accent: const Color(0xFF80D8A6),
                       onTap: ux.toggleChimes,
                     ),
+                    _DockPill(
+                      key: const Key('dock-curb-margin'),
+                      icon: Icons.border_outer_rounded,
+                      title: 'Curb Margin',
+                      value: ux.curbMarginEnabled ? 'On' : 'Hidden',
+                      active: ux.curbMarginEnabled,
+                      accent: const Color(0xFF3DDC97),
+                      onTap: ux.toggleCurbMargin,
+                    ),
                   ],
                 ),
               ],
@@ -978,7 +1000,7 @@ class _DockPill extends StatelessWidget {
 }
 
 /// Slide-over drawer for reviewing, re-tagging, and deleting 5090 training clips.
-class _FlaggedMomentsDrawer extends StatelessWidget {
+class _FlaggedMomentsDrawer extends StatefulWidget {
   final FlaggedMomentStore store;
   final VoidCallback onClose;
 
@@ -986,6 +1008,26 @@ class _FlaggedMomentsDrawer extends StatelessWidget {
     required this.store,
     required this.onClose,
   });
+
+  @override
+  State<_FlaggedMomentsDrawer> createState() => _FlaggedMomentsDrawerState();
+}
+
+class _FlaggedMomentsDrawerState extends State<_FlaggedMomentsDrawer> {
+  String _exportStatus = '';
+
+  FlaggedMomentStore get store => widget.store;
+  VoidCallback get onClose => widget.onClose;
+
+  Future<void> _exportManifest() async {
+    final path = await store.exportLoraManifest();
+    if (!mounted) return;
+    setState(() {
+      _exportStatus = path.isEmpty
+          ? 'Export failed — could not write $kLoraManifestFilename'
+          : 'Exported ${store.count} moment${store.count == 1 ? '' : 's'} → $path';
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1079,6 +1121,43 @@ class _FlaggedMomentsDrawer extends StatelessWidget {
                       ],
                     ),
                   ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            key: const Key('export-5090-manifest'),
+                            onPressed: _exportManifest,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF1E4E6B),
+                              foregroundColor: Colors.white,
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                            icon: const Icon(Icons.ios_share_rounded, size: 18),
+                            label: const Text(
+                              'Export 5090_manifest.json',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_exportStatus.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 6, 18, 0),
+                      child: Text(
+                        _exportStatus,
+                        key: const Key('export-5090-manifest-status'),
+                        style: const TextStyle(
+                          color: Color(0xFF80D8A6),
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
                   const SizedBox(height: 10),
                   Expanded(
                     child: store.moments.isEmpty

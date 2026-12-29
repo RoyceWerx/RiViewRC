@@ -7,6 +7,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
+import 'package:opview/selfdrive/ui/onroad/nav_status_tag.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 // -- constants (alert_renderer.py:16-28) --
@@ -111,19 +112,28 @@ class AlertRenderer extends StatelessWidget {
             horizontal: 30 * scale,
             vertical: 14 * scale,
           ),
-          child: Text(
-            text,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 30 * scale,
-              fontWeight: FontWeight.w600,
-              fontFeatures: const [FontFeature.tabularFigures()],
-              letterSpacing: 0.2,
-              height: 1.1,
-            ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 30 * scale,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  letterSpacing: 0.2,
+                  height: 1.1,
+                ),
+              ),
+              if (uiState.navGuided.hasRouteStatus) ...[
+                SizedBox(height: 5 * scale),
+                NavRouteStatusRow(navGuided: uiState.navGuided, scale: scale),
+              ],
+            ],
           ),
         ),
       ),

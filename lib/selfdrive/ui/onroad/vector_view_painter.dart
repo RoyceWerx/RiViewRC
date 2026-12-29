@@ -142,6 +142,9 @@ class FsdVectorViewPainter extends CustomPainter {
   final bool nightStealth;
   final double bottomClearance;
 
+  /// Quick-Dock "Curb Margin" overlay (off by default).
+  final bool showCurbMargin;
+
   /// Optional photorealistic sprite atlas. When null or not yet decoded the
   /// painter draws the procedural vector vehicles (headless tests stay sync).
   final VehicleSpriteAtlas? sprites;
@@ -152,6 +155,7 @@ class FsdVectorViewPainter extends CustomPainter {
     required this.animPhase,
     this.nightStealth = false,
     this.bottomClearance = 0.0,
+    this.showCurbMargin = false,
     this.sprites,
   }) : _version = state.version;
 
@@ -191,6 +195,12 @@ class FsdVectorViewPainter extends CustomPainter {
     _drawCurbsAndGuardrails(canvas, size, cam);
     _drawIntersectionGeometry(canvas, size, cam);
     _drawLaneLines(canvas, size, cam);
+    if (showCurbMargin) {
+      _drawCurbMarginOverlay(canvas, size, cam);
+    }
+    if (state.navGuided.showLanePrepCarpet) {
+      _drawExitLanePrepCarpet(canvas, size, cam);
+    }
     _drawPathRibbon(canvas, size, cam);
     _drawBlindspotRadarCurtain(canvas, size, cam);
     _drawTrafficVehicles(canvas, size, cam);
@@ -875,6 +885,218 @@ class FsdVectorViewPainter extends CustomPainter {
             Paint()..color = lineColor.withValues(alpha: baseAlpha * depthA),
           );
         }
+      }
+    }
+  }
+
+
+  // ---------------------------------------------------------------------------
+  // 5b. Highway-Exit Target-Lane Carpet (nav-guided lane prep)
+  // ---------------------------------------------------------------------------
+
+  /// Side of the exit target lane: -1 left, +1 right (defaults right).
+  double get exitPrepSide =>
+      state.navGuided.maneuverDirection == NavManeuverDirection.left ? -1.0 : 1.0;
+
+  /// True when the exit flank is blocked by blind-spot traffic.
+  bool get exitPrepBlocked {
+    final ng = state.navGuided;
+    if (ng.blockReasonKey == 'blindspot') return true;
+    if (ng.blockReasonKey.isNotEmpty) return false;
+    return exitPrepSide < 0 ? state.leftBlindspot : state.rightBlindspot;
+  }
+
+  void _drawExitLanePrepCarpet(Canvas canvas, Size size, ChaseCam3D cam) {
+    final side = exitPrepSide;
+    final blocked = exitPrepBlocked;
+    final innerIdx = side < 0 ? 1 : 2;
+    final outerIdx = side < 0 ? 0 : 3;
+    final innerFallback = side * 1.8;
+    final outerFallback = side * 5.4;
+
+    const zStart = 1.0;
+    const zEnd = 78.0;
+    const steps = 30;
+
+    // Keep the carpet inside the lane markings with a small inset.
+    double innerAt(double z) {
+      final a = _sampleLaneX(innerIdx, z, innerFallback);
+      final b = _sampleLaneX(outerIdx, z, outerFallback);
+      return a + (b - a) * 0.10;
+    }
+
+    double outerAt(double z) {
+      final a = _sampleLaneX(innerIdx, z, innerFallback);
+      final b = _sampleLaneX(outerIdx, z, outerFallback);
+      return b - (b - a) * 0.10;
+    }
+
+    final inner = <Offset>[];
+    final outer = <Offset>[];
+    for (int i = 0; i <= steps; i++) {
+      final z = zStart + (zEnd - zStart) * (i / steps);
+      inner.add(cam.project(innerAt(z), 0.015, z));
+      outer.add(cam.project(outerAt(z), 0.015, z));
+    }
+    final carpet = Path()..moveTo(inner.first.dx, inner.first.dy);
+    for (final p in inner.skip(1)) {
+      carpet.lineTo(p.dx, p.dy);
+    }
+    for (final p in outer.reversed) {
+      carpet.lineTo(p.dx, p.dy);
+    }
+    carpet.close();
+
+    final pulse = 0.5 + 0.5 * sin(animPhase * pi * 4.0);
+    final Color base;
+    final Color accent;
+    double alpha;
+    if (blocked) {
+      // Smoothly shift toward pulsing amber-red.
+      base = Color.lerp(
+          const Color(0xFFFFB020), const Color(0xFFFF3B30), pulse)!;
+      accent = const Color(0xFFFFD2A6);
+      alpha = 0.20 + 0.16 * pulse;
+    } else {
+      base = const Color(0xFF2EC4B6);
+      accent = const Color(0xFF9FF3EA);
+      alpha = 0.20;
+    }
+    if (nightStealth) alpha *= 0.45;
+
+    final nearPt = cam.project(0, 0.015, zStart);
+    final farPt = cam.project(0, 0.015, zEnd);
+    canvas.drawPath(
+      carpet,
+      Paint()
+        ..shader = ui.Gradient.linear(
+          nearPt,
+          farPt,
+          [
+            base.withValues(alpha: alpha),
+            base.withValues(alpha: alpha * 0.55),
+            base.withValues(alpha: 0.0),
+          ],
+          const [0.0, 0.6, 1.0],
+        ),
+    );
+
+    // Soft edge rails along the target lane.
+    for (final edge in [inner, outer]) {
+      final rail = Path()..moveTo(edge.first.dx, edge.first.dy);
+      for (final p in edge.skip(1)) {
+        rail.lineTo(p.dx, p.dy);
+      }
+      canvas.drawPath(
+        rail,
+        Paint()
+          ..color = base.withValues(alpha: (alpha * 2.2).clamp(0.0, 0.7))
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = nightStealth ? 1.2 : 2.0
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    // Animated forward-flowing chevrons (slow breathing when blocked).
+    final flow = blocked ? animPhase * 0.35 : animPhase;
+    const chevrons = 7;
+    for (int i = 0; i < chevrons; i++) {
+      final t = ((i / chevrons) + flow * 1.0) % 1.0;
+      final z0 = zStart + t * (zEnd - zStart - 6.0);
+      final z1 = z0 + 4.2;
+      final c0 = (innerAt(z0) + outerAt(z0)) * 0.5;
+      final halfW = (outerAt(z0) - innerAt(z0)).abs() * 0.30;
+      final tip = cam.project(c0, 0.02, z1);
+      final l = cam.project(c0 - halfW, 0.02, z0);
+      final r = cam.project(c0 + halfW, 0.02, z0);
+      final fade = (1.0 - t).clamp(0.0, 1.0) * cam.depthAlpha(z0);
+      final chevAlpha =
+          ((blocked ? 0.42 + 0.30 * pulse : 0.50) * fade) *
+              (nightStealth ? 0.45 : 1.0);
+      final chev = Path()
+        ..moveTo(l.dx, l.dy)
+        ..lineTo(tip.dx, tip.dy)
+        ..lineTo(r.dx, r.dy);
+      canvas.drawPath(
+        chev,
+        Paint()
+          ..color = accent.withValues(alpha: chevAlpha.clamp(0.0, 1.0))
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = max(1.0, cam.scaleAt(z0) * 0.07)
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5c. Optional Road-Edge (Curb) Clearance Margin Overlay
+  // ---------------------------------------------------------------------------
+
+  /// Half-width of the 2022 R1S body (m), used for curb clearance.
+  static const double r1sHalfWidthM = 1.01;
+
+  /// Lateral clearance (m) from the R1S body side to road edge [edgeIdx] at z.
+  double curbClearanceAt(int edgeIdx, double z) {
+    final fallback = edgeIdx == 0 ? -7.4 : 7.6;
+    final edge = _sampleRoadEdge(edgeIdx, z, fallback);
+    // Ego body centre follows the planned path laterally.
+    final centre = _samplePathX(z);
+    return (edge - centre).abs() - r1sHalfWidthM;
+  }
+
+  Color _clearanceColor(double clearance) {
+    if (clearance < 0.35) return const Color(0xFFFF5A4E);
+    if (clearance < 0.80) return const Color(0xFFFFB020);
+    return const Color(0xFF3DDC97);
+  }
+
+  void _drawCurbMarginOverlay(Canvas canvas, Size size, ChaseCam3D cam) {
+    const zStart = 0.5;
+    const zEnd = 42.0;
+    const steps = 24;
+    final dim = nightStealth ? 0.42 : 1.0;
+
+    for (int edgeIdx = 0; edgeIdx < 2; edgeIdx++) {
+      final xs = state.roadEdgeX[edgeIdx];
+      if (xs.isEmpty) continue;
+      final sign = edgeIdx == 0 ? -1.0 : 1.0;
+
+      for (int i = 0; i < steps; i++) {
+        final z0 = zStart + (zEnd - zStart) * (i / steps);
+        final z1 = zStart + (zEnd - zStart) * ((i + 1) / steps);
+        final c0 = curbClearanceAt(edgeIdx, z0);
+        final c1 = curbClearanceAt(edgeIdx, z1);
+        final e0 = _sampleRoadEdge(edgeIdx, z0, sign * 7.4);
+        final e1 = _sampleRoadEdge(edgeIdx, z1, sign * 7.6);
+        final b0 = _samplePathX(z0) + sign * r1sHalfWidthM;
+        final b1 = _samplePathX(z1) + sign * r1sHalfWidthM;
+
+        final p0 = cam.project(b0, 0.012, z0);
+        final p1 = cam.project(b1, 0.012, z1);
+        final p2 = cam.project(e1, 0.012, z1);
+        final p3 = cam.project(e0, 0.012, z0);
+        final band = Path()
+          ..moveTo(p0.dx, p0.dy)
+          ..lineTo(p1.dx, p1.dy)
+          ..lineTo(p2.dx, p2.dy)
+          ..lineTo(p3.dx, p3.dy)
+          ..close();
+        final col = _clearanceColor(min(c0, c1));
+        final fade = (1.0 - i / steps) * 0.8 + 0.2;
+        canvas.drawPath(
+          band,
+          Paint()..color = col.withValues(alpha: 0.16 * fade * dim),
+        );
+        // Crisp road-edge line on the curb side.
+        canvas.drawLine(
+          p3,
+          p2,
+          Paint()
+            ..color = col.withValues(alpha: 0.62 * fade * dim)
+            ..strokeWidth = max(1.0, cam.scaleAt(z0) * 0.05)
+            ..strokeCap = StrokeCap.round,
+        );
       }
     }
   }
@@ -2940,5 +3162,6 @@ class FsdVectorViewPainter extends CustomPainter {
       old.animPhase != animPhase ||
       old.nightStealth != nightStealth ||
       old.bottomClearance != bottomClearance ||
+      old.showCurbMargin != showCurbMargin ||
       (old.sprites?.isReady ?? false) != _spritesReady;
 }

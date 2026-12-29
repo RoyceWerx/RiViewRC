@@ -13,8 +13,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 const String kFlaggedMomentsFilename = 'riviewrc_flagged_moments.json';
 const String kFlaggedMomentsPrefsKey = 'riviewrc_flagged_moments_v1';
 
+const String kLoraManifestFilename = '5090_manifest.json';
+const int kLoraManifestVersion = 1;
+const String kLoraManifestDevice = 'RiViewRC';
+
 const List<String> kFlagMomentQuickTags = [
   'Corner Cut',
+  'Wide Exit',
+  'Late Decel',
+  'Clean Turn',
   'Hesitation',
   'Great Turn',
 ];
@@ -35,6 +42,15 @@ class FlaggedMoment {
   final String triggerMode;
   final String maneuverCue;
 
+  // Nav-guided context captured at flag time (PR #9 / PR #10 telemetry).
+  final String routeSource; // rivian_google_maps | mapbox_fallback | ''
+  final String blockReason; // normalized hold reason or ''
+  final bool lanePrepActive;
+  final String maneuverType; // turn | exit | roundabout | ''
+  final double maneuverDistanceM;
+  final String activeModel; // Jetlink active model tag, '' when absent
+  final String notes;
+
   const FlaggedMoment({
     required this.id,
     required this.timestampIso,
@@ -50,6 +66,13 @@ class FlaggedMoment {
     required this.lateralG,
     required this.triggerMode,
     required this.maneuverCue,
+    this.routeSource = '',
+    this.blockReason = '',
+    this.lanePrepActive = false,
+    this.maneuverType = '',
+    this.maneuverDistanceM = 0.0,
+    this.activeModel = '',
+    this.notes = '',
   });
 
   FlaggedMoment copyWith({String? tag}) {
@@ -68,6 +91,13 @@ class FlaggedMoment {
       lateralG: lateralG,
       triggerMode: triggerMode,
       maneuverCue: maneuverCue,
+      routeSource: routeSource,
+      blockReason: blockReason,
+      lanePrepActive: lanePrepActive,
+      maneuverType: maneuverType,
+      maneuverDistanceM: maneuverDistanceM,
+      activeModel: activeModel,
+      notes: notes,
     );
   }
 
@@ -86,6 +116,13 @@ class FlaggedMoment {
         'lateralG': double.parse(lateralG.toStringAsFixed(2)),
         'triggerMode': triggerMode,
         'maneuverCue': maneuverCue,
+        'routeSource': routeSource,
+        'blockReason': blockReason,
+        'lanePrepActive': lanePrepActive,
+        'maneuverType': maneuverType,
+        'maneuverDistanceM': double.parse(maneuverDistanceM.toStringAsFixed(1)),
+        'activeModel': activeModel,
+        'notes': notes,
       };
 
   static FlaggedMoment fromJson(Map<String, dynamic> json) {
@@ -104,7 +141,47 @@ class FlaggedMoment {
       lateralG: (json['lateralG'] as num?)?.toDouble() ?? 0.0,
       triggerMode: json['triggerMode'] as String? ?? 'Blinker-Confirm',
       maneuverCue: json['maneuverCue'] as String? ?? '',
+      routeSource: json['routeSource'] as String? ?? '',
+      blockReason: json['blockReason'] as String? ?? '',
+      lanePrepActive: json['lanePrepActive'] as bool? ?? false,
+      maneuverType: json['maneuverType'] as String? ?? '',
+      maneuverDistanceM: (json['maneuverDistanceM'] as num?)?.toDouble() ?? 0.0,
+      activeModel: json['activeModel'] as String? ?? '',
+      notes: json['notes'] as String? ?? '',
     );
+  }
+
+  /// UTC ISO-8601 timestamp (always `Z`-suffixed) for the 5090 manifest.
+  String get timestampUtc {
+    if (epochMs > 0) {
+      return DateTime.fromMillisecondsSinceEpoch(epochMs, isUtc: true)
+          .toIso8601String();
+    }
+    final parsed = DateTime.tryParse(timestampIso);
+    return parsed == null ? timestampIso : parsed.toUtc().toIso8601String();
+  }
+
+  /// One entry of `5090_manifest.json` (exact ingest schema).
+  Map<String, dynamic> toManifestJson() {
+    final noteParts = <String>[];
+    if (notes.isNotEmpty) noteParts.add(notes);
+    if (route.isNotEmpty) noteParts.add('route=$route');
+    if (scenario.isNotEmpty) noteParts.add('scenario=$scenario');
+    noteParts.add('source=$source');
+    if (maneuverCue.isNotEmpty) noteParts.add('cue=$maneuverCue');
+    if (lanePrepActive) noteParts.add('lane_prep=true');
+    noteParts.add('epoch_ms=$epochMs');
+    return {
+      'timestamp_utc': timestampUtc,
+      'tag': tag,
+      'route_source': routeSource,
+      'active_model': activeModel.isNotEmpty ? activeModel : modelRunner,
+      'maneuver_type': maneuverType,
+      'maneuver_distance_m': double.parse(maneuverDistanceM.toStringAsFixed(1)),
+      'block_reason': blockReason,
+      'speed_mph': double.parse(speedMph.toStringAsFixed(1)),
+      'notes': noteParts.join('; '),
+    };
   }
 }
 
@@ -211,6 +288,13 @@ class FlaggedMomentStore extends ChangeNotifier {
     required double lateralG,
     required String triggerMode,
     required String maneuverCue,
+    String routeSource = '',
+    String blockReason = '',
+    bool lanePrepActive = false,
+    String maneuverType = '',
+    double maneuverDistanceM = 0.0,
+    String activeModel = '',
+    String notes = '',
     DateTime? now,
   }) async {
     final ts = (now ?? DateTime.now()).toUtc();
@@ -231,6 +315,13 @@ class FlaggedMomentStore extends ChangeNotifier {
       lateralG: lateralG,
       triggerMode: triggerMode,
       maneuverCue: maneuverCue,
+      routeSource: routeSource,
+      blockReason: blockReason,
+      lanePrepActive: lanePrepActive,
+      maneuverType: maneuverType,
+      maneuverDistanceM: maneuverDistanceM,
+      activeModel: activeModel,
+      notes: notes,
     );
 
     _moments.insert(0, moment);
@@ -298,6 +389,53 @@ class FlaggedMomentStore extends ChangeNotifier {
       'moments': _moments.map((m) => m.toJson()).toList(),
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
+  }
+
+  String _lastManifestPath = '';
+
+  /// Path of the most recent `5090_manifest.json` export ('' if none).
+  String get lastManifestPath => _lastManifestPath;
+
+  /// Directory that holds the bookmark file (manifest is written beside it).
+  String get storageDirPath {
+    final idx = _resolvedPath.lastIndexOf('/');
+    return idx <= 0 ? '.' : _resolvedPath.substring(0, idx);
+  }
+
+  /// Build the 5090 LoRA v4 ingest manifest (chronological order).
+  Map<String, dynamic> buildLoraManifest({DateTime? now}) {
+    final exported = (now ?? DateTime.now()).toUtc();
+    final ordered = List<FlaggedMoment>.from(_moments)
+      ..sort((a, b) => a.epochMs.compareTo(b.epochMs));
+    return {
+      'version': kLoraManifestVersion,
+      'exported_at': exported.toIso8601String(),
+      'device': kLoraManifestDevice,
+      'moments': ordered.map((m) => m.toManifestJson()).toList(),
+    };
+  }
+
+  String exportLoraManifestString({DateTime? now}) =>
+      const JsonEncoder.withIndent('  ')
+          .convert(buildLoraManifest(now: now));
+
+  /// Write `5090_manifest.json` next to the bookmark file. Returns the path,
+  /// or '' if the write failed.
+  Future<String> exportLoraManifest({DateTime? now}) async {
+    final path = '$storageDirPath/$kLoraManifestFilename';
+    try {
+      final file = File(path);
+      if (!file.parent.existsSync()) {
+        file.parent.createSync(recursive: true);
+      }
+      file.writeAsStringSync(exportLoraManifestString(now: now), flush: true);
+      _lastManifestPath = path;
+      notifyListeners();
+      return path;
+    } catch (e) {
+      debugPrint('[riviewrc] 5090 manifest export failed: $e');
+      return '';
+    }
   }
 
   Future<void> _persist() async {
