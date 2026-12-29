@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:opview/selfdrive/ui/nav_guided.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 void main() {
@@ -289,6 +290,82 @@ void main() {
     test('defaults to true', () {
       state.applyLongitudinalPlan({});
       expect(state.allowThrottle, true);
+    });
+  });
+
+  // -- applyLongitudinalPlanSP / navGuided / jetlink --
+
+  group('applyLongitudinalPlanSP navGuided', () {
+    test('parses nested navGuided object', () {
+      state.applyLongitudinalPlanSP({
+        'navGuided': {
+          'enabled': true,
+          'active': true,
+          'targetSpeed': 7.5,
+          'maneuverKind': 2,
+          'maneuverDirection': -1,
+          'awaitingConfirm': true,
+          'preActionS': 0.0,
+          'geometryValid': true,
+        },
+      });
+      expect(state.navGuided.enabled, true);
+      expect(state.navGuided.maneuverKind, NavManeuverKind.exit);
+      expect(state.navGuided.maneuverDirection, NavManeuverDirection.left);
+      expect(state.navGuided.awaitingConfirm, true);
+      expect(state.navGuided.geometryValid, true);
+    });
+
+    test('missing navGuided key does not clear prior state', () {
+      state.applyNavGuided({'enabled': true, 'active': true, 'targetSpeed': 5.0});
+      state.applyLongitudinalPlanSP({'speedLimit': {}});
+      expect(state.navGuided.enabled, true);
+      expect(state.navGuided.active, true);
+      expect(state.navGuided.targetSpeedMs, 5.0);
+    });
+
+    test('explicit null navGuided clears state', () {
+      state.applyNavGuided({'enabled': true, 'active': true});
+      state.applyLongitudinalPlanSP({'navGuided': null});
+      expect(state.navGuided.enabled, false);
+      expect(state.navGuided.active, false);
+    });
+  });
+
+  group('applyNavGuided', () {
+    test('defaults when null', () {
+      state.applyNavGuided({'enabled': true});
+      state.applyNavGuided(null);
+      expect(state.navGuided.enabled, false);
+      expect(state.navGuided.showPathHighlight, false);
+    });
+
+    test('vTarget used when targetSpeed absent', () {
+      state.applyNavGuided({'enabled': true, 'vTarget': 9.0});
+      expect(state.navGuided.targetSpeedMs, 9.0);
+    });
+  });
+
+  group('applyJetlink', () {
+    test('marks present and stores fields', () {
+      state.applyJetlink({
+        'bigActive': true,
+        'modelName': 'Springbock',
+        'frameTimeMs': 18.2,
+        'transport': 'usb',
+        'drops': 2,
+      });
+      expect(state.jetlink.present, true);
+      expect(state.jetlink.bigActive, true);
+      expect(state.jetlink.drops, 2);
+      expect(state.jetlink.frameTimeMs, closeTo(18.2, 0.001));
+    });
+
+    test('null clears and hides pill', () {
+      state.applyJetlink({'bigActive': true, 'modelName': 'Springbock'});
+      state.applyJetlink(null);
+      expect(state.jetlink.present, false);
+      expect(formatJetlinkStatusPill(state.jetlink), isNull);
     });
   });
 

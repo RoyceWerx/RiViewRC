@@ -88,10 +88,23 @@ class CerealAdapter implements TelemetryAdapter {
       case 'longitudinalPlan':
         state.applyLongitudinalPlan(data);
         return false;
+      case 'longitudinalPlanSP':
+        state.applyLongitudinalPlanSP(data);
+        return false;
+      case 'navGuided':
+        state.applyNavGuided(data);
+        return false;
+      case 'jetlink':
+        state.applyJetlink(data);
+        return false;
       case 'deviceState':
         state.applyDeviceState(data);
         return false;
       case 'roadCameraState':
+        state.applyRoadCameraState(data);
+        return false;
+      // openpilotRC / EVPilot may send camera state under this name
+      case 'narrowRoadCameraState':
         state.applyRoadCameraState(data);
         return false;
       default:

@@ -1,6 +1,7 @@
 // Mock UIState with realistic openpilot telemetry data for golden tests
 
 import 'dart:math';
+import 'package:opview/selfdrive/ui/nav_guided.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 /// Create a UIState populated with realistic driving data
@@ -15,6 +16,8 @@ UIState createMockUIState({
   int alertSize = 0,
   int alertStatus = 0,
   bool calibrating = false,
+  bool navGuidedActive = false,
+  bool jetlinkPresent = false,
 }) {
   final state = UIState();
 
@@ -36,6 +39,22 @@ UIState createMockUIState({
   state.alertText2 = alertText2;
   state.alertSize = alertSize;
   state.alertStatus = alertStatus;
+
+  // optional openpilotRC nav-guided / jetlink (off by default for stock goldens)
+  if (navGuidedActive) {
+    state.navGuided.enabled = true;
+    state.navGuided.active = true;
+    state.navGuided.maneuverKind = NavManeuverKind.turn;
+    state.navGuided.maneuverDirection = NavManeuverDirection.right;
+    state.navGuided.targetSpeedMs = 6.7;
+  }
+  if (jetlinkPresent) {
+    state.jetlink.present = true;
+    state.jetlink.bigActive = true;
+    state.jetlink.modelName = 'Springbock';
+    state.jetlink.transport = 'usb';
+    state.jetlink.frameTimeMs = 21.0;
+  }
 
   // calibration
   if (calibrating) {
