@@ -29,10 +29,18 @@ class AugmentedRoadView extends StatefulWidget {
   final UIState uiState;
   final RTCVideoRenderer? videoRenderer;
 
+  /// Optional backdrop drawn instead of the camera feed (Demo Mode night road).
+  final Widget? background;
+
+  /// When set, the connecting overlay offers "Try Interactive Demo".
+  final VoidCallback? onDemoPressed;
+
   const AugmentedRoadView({
     super.key,
     required this.uiState,
     this.videoRenderer,
+    this.background,
+    this.onDemoPressed,
   });
 
   @override
@@ -145,6 +153,13 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                           fontWeight: FontWeight.w300,
                         ),
                       )),
+                      if (widget.onDemoPressed != null) ...[
+                        SizedBox(height: 36 * scale),
+                        _DemoLaunchButton(
+                          scale: scale,
+                          onPressed: widget.onDemoPressed!,
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -157,6 +172,9 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
 
   /// video layer: RTCVideoView with BoxFit.cover, or black placeholder
   Widget _videoLayer() {
+    if (widget.background != null) {
+      return widget.background!;
+    }
     if (widget.videoRenderer == null) {
       return Container(color: Colors.black);
     }
@@ -308,4 +326,60 @@ class _EngagementBorderPainter extends CustomPainter {
   @override
   bool shouldRepaint(_EngagementBorderPainter old) =>
     old.status != status || old.borderSize != borderSize;
+}
+
+/// Prominent entry into the offline interactive demo.
+class _DemoLaunchButton extends StatelessWidget {
+  final double scale;
+  final VoidCallback onPressed;
+
+  const _DemoLaunchButton({required this.scale, required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: const Key('try-interactive-demo'),
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(28 * scale),
+        child: Ink(
+          padding: EdgeInsets.symmetric(
+            horizontal: 36 * scale,
+            vertical: 16 * scale,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(28 * scale),
+            gradient: const LinearGradient(
+              colors: [Color(0xFF12324A), Color(0xFF0B1C2C)],
+            ),
+            border: Border.all(color: const Color(0xFF3DDCFF), width: 2 * scale),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0x663DDCFF),
+                blurRadius: 22 * scale,
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.play_circle_fill_rounded,
+                  color: const Color(0xFF3DDCFF), size: 34 * scale),
+              SizedBox(width: 12 * scale),
+              Text(
+                'Try Interactive Demo',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 28 * scale,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.3,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

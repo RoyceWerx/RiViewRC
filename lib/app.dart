@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
 import 'package:opview/services/connection_manager.dart';
+import 'package:opview/selfdrive/ui/demo_mode.dart';
 
 class OpviewApp extends StatefulWidget {
   const OpviewApp({super.key});
@@ -50,16 +51,25 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'opview',
+      title: 'RiViewRC',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark(useMaterial3: true).copyWith(
         scaffoldBackgroundColor: Colors.black,
       ),
       home: ListenableBuilder(
         listenable: _uiState,
-        builder: (context, _) => AugmentedRoadView(
-          uiState: _uiState,
-          videoRenderer: _connectionManager.videoRenderer,
+        builder: (context, _) => Builder(
+          builder: (context) => AugmentedRoadView(
+            uiState: _uiState,
+            videoRenderer: _connectionManager.videoRenderer,
+            onDemoPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const DemoModeScreen(),
+                ),
+              );
+            },
+          ),
         ),
       ),
     );

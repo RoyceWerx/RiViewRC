@@ -1,0 +1,640 @@
+// Interactive Demo Mode — offline playground for the real RiViewRC HUD.
+//
+// Renders AugmentedRoadView (HudRenderer, AlertRenderer, ModelRendererPainter)
+// over a synthetic night-highway canvas. No comma connection is required.
+// Speeds are imperial so the scenario labels match Royce's mph cues.
+// Blinker distance uses the real formatter: 85 m displays as feet when imperial.
+
+import 'dart:math';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:opview/selfdrive/ui/nav_guided.dart';
+import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
+import 'package:opview/selfdrive/ui/ui_state.dart';
+
+enum DemoScenario {
+  highwayCruise,
+  turnSlowdown,
+  blinkerConfirm,
+  autoCountdown,
+  highwayExit,
+  roundabout,
+}
+
+extension DemoScenarioLabel on DemoScenario {
+  String get label => switch (this) {
+        DemoScenario.highwayCruise => 'Highway Cruise',
+        DemoScenario.turnSlowdown => 'Turn Slowdown',
+        DemoScenario.blinkerConfirm => 'Blinker-Confirm',
+        DemoScenario.autoCountdown => 'Auto 1.7s Countdown',
+        DemoScenario.highwayExit => 'Highway Exit',
+        DemoScenario.roundabout => 'Roundabout',
+      };
+}
+
+class DemoModeScreen extends StatefulWidget {
+  const DemoModeScreen({super.key});
+
+  @override
+  State<DemoModeScreen> createState() => _DemoModeScreenState();
+}
+
+class _DemoModeScreenState extends State<DemoModeScreen>
+    with SingleTickerProviderStateMixin {
+  late final UIState _state;
+  late final AnimationController _clock;
+  DemoScenario _scenario = DemoScenario.highwayCruise;
+  bool _barOpen = true;
+  bool _chronosFallback = false;
+  bool _blinkerFlicked = false;
+  double _scenarioT = 0;
+  Duration _lastElapsed = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _state = UIState();
+    _clock = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 8),
+    )..addListener(_onTick);
+    _clock.repeat();
+    _applyScenario();
+  }
+
+  @override
+  void dispose() {
+    _clock.dispose();
+    _state.dispose();
+    super.dispose();
+  }
+
+  void _onTick() {
+    final elapsed = _clock.lastElapsedDuration ?? Duration.zero;
+    var dt = (elapsed - _lastElapsed).inMicroseconds / 1e6;
+    _lastElapsed = elapsed;
+    if (dt < 0 || dt > 0.25) dt = 1 / 60;
+    _scenarioT += dt;
+    _applyScenario();
+  }
+
+  void _select(DemoScenario scenario) {
+    setState(() {
+      _scenario = scenario;
+      _scenarioT = 0;
+      _blinkerFlicked = false;
+    });
+    _applyScenario();
+  }
+
+  void _flickBlinker() {
+    if (_scenario != DemoScenario.blinkerConfirm || _blinkerFlicked) return;
+    setState(() => _blinkerFlicked = true);
+    _applyScenario();
+  }
+
+  void _toggleJetlink() {
+    setState(() => _chronosFallback = !_chronosFallback);
+    _applyScenario();
+  }
+
+  double _mphToMs(double mph) => mph / msToMph;
+
+  /// Cruise cluster speed is stored in km/h.
+  double _mphToKph(double mph) => mph / kmToMile;
+
+  void _applyScenario() {
+    final s = _state;
+    s.isConnected = true;
+    s.isMetric = false;
+    s.enabled = true;
+    s.started = true;
+    s.status = UIStatus.engaged;
+    s.experimentalMode = false;
+    s.allowThrottle = true;
+    s.throttleBlend = 1.0;
+    s.alertSize = 0;
+    s.alertText1 = '';
+    s.alertText2 = '';
+    s.deviceType = 'tici';
+    s.sensor = 'os04c10';
+    s.streamType = 'road';
+    s.rpyCalib = [0.0, 0.02, 0.0];
+    s.wideFromDeviceEuler = [0.0, 0.0, 0.0];
+    s.calStatus = 'calibrated';
+    s.calibHeight = [1.22];
+    s.leadOne = null;
+    s.leadTwo = null;
+
+    s.navGuided.clear();
+    s.navGuided.enabled = true;
+
+    var speedMph = 70.0;
+    var cruiseMph = 70.0;
+    var curve = 0.0; // lateral curvature of the planned path
+    var curveStart = 0.0; // fraction of path before the curve begins
+    var exitShift = 0.0; // meters of rightward lane change
+
+    switch (_scenario) {
+      case DemoScenario.highwayCruise:
+        speedMph = 70;
+        cruiseMph = 70;
+        s.navGuided.enabled = false;
+      case DemoScenario.turnSlowdown:
+        // 42 -> 15 mph over ~6 s, then hold and loop gently
+        final u = (_scenarioT / 6.0).clamp(0.0, 1.0);
+        final eased = Curves.easeInOut.transform(u);
+        speedMph = 42 + (15 - 42) * eased;
+        cruiseMph = 45;
+        curve = 0.55;
+        s.navGuided.active = true;
+        s.navGuided.maneuverKind = NavManeuverKind.turn;
+        s.navGuided.maneuverDirection = NavManeuverDirection.right;
+        s.navGuided.targetSpeedMs = _mphToMs(15);
+      case DemoScenario.blinkerConfirm:
+        speedMph = 32;
+        cruiseMph = 35;
+        curve = _blinkerFlicked ? 0.7 : 0.15;
+        s.navGuided.maneuverKind = NavManeuverKind.turn;
+        s.navGuided.maneuverDirection = NavManeuverDirection.right;
+        s.navGuided.maneuverDistance = 85;
+        s.navGuided.targetSpeedMs = _mphToMs(15);
+        if (_blinkerFlicked) {
+          s.navGuided.active = true;
+          s.navGuided.awaitingConfirm = false;
+        } else {
+          s.navGuided.awaitingConfirm = true;
+        }
+      case DemoScenario.autoCountdown:
+        speedMph = 28;
+        cruiseMph = 35;
+        curve = 0.65;
+        // 1.7s -> 0.0s, hold briefly, then loop
+        final cycle = _scenarioT % 3.2;
+        final remain = (1.7 - cycle).clamp(0.0, 1.7);
+        s.navGuided.maneuverKind = NavManeuverKind.turn;
+        s.navGuided.maneuverDirection = NavManeuverDirection.right;
+        s.navGuided.preActionS = remain;
+        s.navGuided.aboutToFire = remain <= 0.05;
+        s.navGuided.targetSpeedMs = _mphToMs(15);
+      case DemoScenario.highwayExit:
+        final u = (_scenarioT / 5.0).clamp(0.0, 1.0);
+        speedMph = 65 + (40 - 65) * Curves.easeInOut.transform(u);
+        cruiseMph = 70;
+        exitShift = 3.4;
+        curve = 0.25;
+        s.navGuided.active = true;
+        s.navGuided.maneuverKind = NavManeuverKind.exit;
+        s.navGuided.maneuverDirection = NavManeuverDirection.right;
+        s.navGuided.targetSpeedMs = _mphToMs(40);
+      case DemoScenario.roundabout:
+        speedMph = 22;
+        cruiseMph = 30;
+        // late turn window: path stays straight, then bends
+        curve = 0.9;
+        curveStart = 0.55;
+        s.navGuided.active = true;
+        s.navGuided.maneuverKind = NavManeuverKind.roundabout;
+        s.navGuided.maneuverDirection = NavManeuverDirection.right;
+        s.navGuided.targetSpeedMs = _mphToMs(13);
+    }
+
+    s.vEgo = _mphToMs(speedMph);
+    s.vEgoCluster = s.vEgo;
+    s.vEgoClusterSeen = true;
+    s.vCruiseCluster = _mphToKph(cruiseMph);
+
+    _fillGeometry(s, curve: curve, curveStart: curveStart, exitShift: exitShift);
+    _applyJetlink(s);
+    s.notifyNow();
+  }
+
+  void _applyJetlink(UIState s) {
+    s.jetlink.present = true;
+    if (_chronosFallback) {
+      s.jetlink.bigActive = false;
+      s.jetlink.fallbackActive = true;
+      s.jetlink.modelName = 'Chronos';
+      s.jetlink.transport = '';
+      s.jetlink.frameTimeMs = 0;
+    } else {
+      s.jetlink.bigActive = true;
+      s.jetlink.fallbackActive = false;
+      s.jetlink.modelName = 'Springbock';
+      s.jetlink.transport = 'usb';
+      s.jetlink.frameTimeMs = 21;
+    }
+  }
+
+  void _fillGeometry(
+    UIState s, {
+    required double curve,
+    required double curveStart,
+    required double exitShift,
+  }) {
+    const n = 33;
+    double yAt(double x, double offset) {
+      final f = (x / 96.0).clamp(0.0, 1.0);
+      final cf = curveStart <= 0
+          ? f
+          : ((f - curveStart) / (1 - curveStart)).clamp(0.0, 1.0);
+      final bend = curve * cf * cf * 18.0;
+      final shift = exitShift * Curves.easeInOut.transform(((f - 0.25) / 0.55).clamp(0.0, 1.0));
+      return offset + bend + shift;
+    }
+
+    s.pathX = List.generate(n, (i) => i * 3.0);
+    s.pathY = List.generate(n, (i) => yAt(i * 3.0, 0));
+    s.pathZ = List.generate(n, (i) => 0.0);
+
+    const laneOffsets = [-5.4, -1.8, 1.8, 5.4];
+    s.laneLineX = List.generate(4, (_) => List.generate(n, (i) => i * 3.0));
+    s.laneLineY = List.generate(
+      4,
+      (li) => List.generate(n, (i) => yAt(i * 3.0, laneOffsets[li])),
+    );
+    s.laneLineZ = List.generate(4, (_) => List.generate(n, (_) => 1.22));
+    s.laneLineProbs = [0.75, 0.98, 0.98, 0.7];
+
+    const edgeOffsets = [-7.4, 7.6];
+    s.roadEdgeX = List.generate(2, (_) => List.generate(n, (i) => i * 3.0));
+    s.roadEdgeY = List.generate(
+      2,
+      (ei) => List.generate(n, (i) => yAt(i * 3.0, edgeOffsets[ei])),
+    );
+    s.roadEdgeZ = List.generate(2, (_) => List.generate(n, (_) => 1.22));
+    s.roadEdgeStds = [0.35, 0.35];
+    s.accelerationX = List.generate(n, (_) => 0.0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          ListenableBuilder(
+            listenable: _state,
+            builder: (context, _) => AugmentedRoadView(
+              uiState: _state,
+              background: AnimatedBuilder(
+                animation: _clock,
+                builder: (context, _) => CustomPaint(
+                  painter: NightHighwayPainter(
+                    t: _clock.value,
+                    exitLane: _scenario == DemoScenario.highwayExit,
+                    roundabout: _scenario == DemoScenario.roundabout,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 18, top: 14),
+                child: _GlassButton(
+                  key: const Key('exit-demo'),
+                  onTap: () => Navigator.of(context).maybePop(),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.close_rounded, color: Colors.white, size: 18),
+                      SizedBox(width: 6),
+                      Text('Exit Demo',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 14)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: _ScenarioBar(
+              open: _barOpen,
+              scenario: _scenario,
+              chronosFallback: _chronosFallback,
+              blinkerFlicked: _blinkerFlicked,
+              onToggle: () => setState(() => _barOpen = !_barOpen),
+              onSelect: _select,
+              onJetlink: _toggleJetlink,
+              onFlickBlinker: _flickBlinker,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ScenarioBar extends StatelessWidget {
+  final bool open;
+  final DemoScenario scenario;
+  final bool chronosFallback;
+  final bool blinkerFlicked;
+  final VoidCallback onToggle;
+  final ValueChanged<DemoScenario> onSelect;
+  final VoidCallback onJetlink;
+  final VoidCallback onFlickBlinker;
+
+  const _ScenarioBar({
+    required this.open,
+    required this.scenario,
+    required this.chronosFallback,
+    required this.blinkerFlicked,
+    required this.onToggle,
+    required this.onSelect,
+    required this.onJetlink,
+    required this.onFlickBlinker,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+      child: AnimatedSize(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.bottomCenter,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: const Color(0xE60A0E17),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0x553DDCFF)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                InkWell(
+                  key: const Key('demo-bar-toggle'),
+                  onTap: onToggle,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        open ? Icons.expand_more : Icons.expand_less,
+                        color: const Color(0xFF3DDCFF),
+                        size: 20,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        open ? 'Demo scenarios' : 'Show demo scenarios',
+                        style: const TextStyle(
+                          color: Color(0xFFD6F6FF),
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      const Text(
+                        'DEMO',
+                        style: TextStyle(
+                          color: Color(0xFFD4AF6A),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.4,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (open) ...[
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final sc in DemoScenario.values) ...[
+                          _Chip(
+                            key: Key('scenario-${sc.name}'),
+                            label: sc.label,
+                            selected: scenario == sc,
+                            onTap: () => onSelect(sc),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        _Chip(
+                          key: const Key('jetlink-toggle'),
+                          label: chronosFallback
+                              ? 'Jetlink: Chronos fallback'
+                              : 'Jetlink: Springbock',
+                          selected: true,
+                          accent: chronosFallback
+                              ? const Color(0xFFE8A838)
+                              : const Color(0xFF2EC4B6),
+                          onTap: onJetlink,
+                        ),
+                        if (scenario == DemoScenario.blinkerConfirm) ...[
+                          const SizedBox(width: 8),
+                          _Chip(
+                            key: const Key('flick-blinker'),
+                            label: blinkerFlicked
+                                ? 'Blinker flicked ✓'
+                                : 'Flick blinker →',
+                            selected: blinkerFlicked,
+                            accent: const Color(0xFF4FA3FF),
+                            onTap: onFlickBlinker,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Chip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final Color accent;
+
+  const _Chip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.accent = const Color(0xFF3DDCFF),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? accent.withValues(alpha: 0.22) : const Color(0x331C2838),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: selected ? accent : const Color(0x44FFFFFF),
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? Colors.white : const Color(0xCCFFFFFF),
+              fontWeight: FontWeight.w600,
+              fontSize: 13,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GlassButton extends StatelessWidget {
+  final VoidCallback onTap;
+  final Widget child;
+
+  const _GlassButton({super.key, required this.onTap, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xCC0A0E17),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+/// Clean dark synthetic night highway behind the real model overlay.
+class NightHighwayPainter extends CustomPainter {
+  final double t;
+  final bool exitLane;
+  final bool roundabout;
+
+  NightHighwayPainter({
+    required this.t,
+    required this.exitLane,
+    required this.roundabout,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final sky = Paint()
+      ..shader = ui.Gradient.linear(
+        Offset.zero,
+        Offset(0, size.height),
+        const [Color(0xFF05070C), Color(0xFF0A1220), Color(0xFF101820)],
+        const [0.0, 0.48, 1.0],
+      );
+    canvas.drawRect(Offset.zero & size, sky);
+
+    // stars
+    final star = Paint()..color = const Color(0x88D6E6FF);
+    final rng = Random(7);
+    for (var i = 0; i < 70; i++) {
+      final x = rng.nextDouble() * size.width;
+      final y = rng.nextDouble() * size.height * 0.42;
+      canvas.drawCircle(Offset(x, y), rng.nextDouble() * 1.3 + 0.3, star);
+    }
+
+    final horizon = size.height * 0.46;
+    final vp = Offset(size.width * 0.5, horizon);
+
+    // distant glow
+    canvas.drawCircle(
+      vp,
+      size.width * 0.18,
+      Paint()
+        ..shader = ui.Gradient.radial(
+          vp,
+          size.width * 0.18,
+          const [Color(0x332F80ED), Color(0x000A0E17)],
+        ),
+    );
+
+    // road
+    final road = Path()
+      ..moveTo(size.width * 0.08, size.height)
+      ..lineTo(size.width * 0.42, horizon)
+      ..lineTo(size.width * 0.58, horizon)
+      ..lineTo(size.width * 0.92, size.height)
+      ..close();
+    canvas.drawPath(road, Paint()..color = const Color(0xFF141A22));
+
+    // shoulders
+    final shoulder = Paint()
+      ..color = const Color(0xFFD4AF6A).withValues(alpha: 0.55)
+      ..strokeWidth = 2
+      ..style = PaintingStyle.stroke;
+    canvas.drawLine(Offset(size.width * 0.08, size.height), Offset(size.width * 0.42, horizon), shoulder);
+    canvas.drawLine(Offset(size.width * 0.92, size.height), Offset(size.width * 0.58, horizon), shoulder);
+
+    if (exitLane) {
+      final exit = Path()
+        ..moveTo(size.width * 0.62, size.height)
+        ..lineTo(size.width * 0.55, horizon + size.height * 0.08)
+        ..lineTo(size.width * 0.98, size.height * 0.78)
+        ..lineTo(size.width * 1.05, size.height)
+        ..close();
+      canvas.drawPath(exit, Paint()..color = const Color(0xFF1A2430));
+    }
+
+    if (roundabout) {
+      final c = Offset(size.width * 0.62, horizon + size.height * 0.16);
+      canvas.drawOval(
+        Rect.fromCenter(center: c, width: size.width * 0.16, height: size.height * 0.07),
+        Paint()
+          ..color = const Color(0xFF2A3340)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawOval(
+        Rect.fromCenter(center: c, width: size.width * 0.16, height: size.height * 0.07),
+        Paint()
+          ..color = const Color(0x66D4AF6A)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2,
+      );
+    }
+
+    // moving lane dashes
+    final dash = Paint()
+      ..color = const Color(0xCCE8EEF6)
+      ..strokeCap = StrokeCap.round;
+    for (final lane in [-0.33, 0.33]) {
+      for (var i = 0; i < 14; i++) {
+        final phase = (i / 14 + t) % 1.0;
+        final depth = pow(phase, 1.7).toDouble();
+        final y = horizon + (size.height - horizon) * depth;
+        final halfRoad = ui.lerpDouble(size.width * 0.08, size.width * 0.42, depth)!;
+        final x = vp.dx + lane * halfRoad * 2;
+        final len = ui.lerpDouble(4, 28, depth)!;
+        dash.strokeWidth = ui.lerpDouble(1.2, 5, depth)!;
+        canvas.drawLine(Offset(x, y), Offset(x, y + len), dash);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(NightHighwayPainter old) =>
+      old.t != t || old.exitLane != exitLane || old.roundabout != roundabout;
+}

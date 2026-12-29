@@ -20,8 +20,8 @@ android {
     }
 
     defaultConfig {
-        applicationId = "org.dragonpilot.opview"
-        minSdk = 21          // Android 5.0 — pinned, do NOT use flutter.minSdkVersion (floats to 24+)
+        applicationId = "com.roycewerx.riviewrc"
+        minSdk = 24          // pinned at 24 (shared_preferences_android); do NOT use flutter.minSdkVersion
         targetSdk = 34
         versionCode = flutter.versionCode
         versionName = flutter.versionName
