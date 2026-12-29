@@ -455,12 +455,14 @@ void main() {
     });
 
     test('vCruiseDEPRECATED used as fallback', () {
+      state.isMetric = true; // metric raw set speed
       state.applyControlsState({'vCruiseDEPRECATED': 80.0});
       expect(state.isCruiseSet, true);
       expect(state.setSpeed, closeTo(80.0, 0.01));
     });
 
     test('vCruiseCluster takes priority over deprecated', () {
+      state.isMetric = true; // metric raw set speed
       state.applyCarState({'vCruiseCluster': 100.0});
       state.applyControlsState({'vCruiseDEPRECATED': 80.0});
       expect(state.setSpeed, closeTo(100.0, 0.01));

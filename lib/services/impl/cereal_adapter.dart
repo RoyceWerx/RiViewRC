@@ -99,6 +99,9 @@ class CerealAdapter implements TelemetryAdapter {
       case 'jetlink':
         state.applyJetlink(data);
         return false;
+      case 'opviewParams':
+        state.applyOpviewParams(data);
+        return false;
       case 'deviceState':
         state.applyDeviceState(data);
         return false;

@@ -103,8 +103,9 @@ class UIState extends ChangeNotifier {
   String deviceType = '';
   String sensor = '';
 
-  // is_metric (default true, like stock)
-  bool isMetric = true;
+  // is_metric. RiViewRC defaults to mph (Royce's US R1S); the comma's own
+  // IsMetric setting overrides this when opviewParams arrives.
+  bool isMetric = false;
 
   // active camera: 'road' or 'wideRoad' (switches on experimental mode)
   String streamType = 'road';
@@ -291,6 +292,28 @@ class UIState extends ChangeNotifier {
   void applyRoadCameraState(Map<String, dynamic> data) {
     sensor = data['sensor'] as String? ?? '';
     // no notify — picked up on next modelV2
+  }
+
+  /// Synthetic opview_slim `opviewParams` message (sent ~1 Hz when the comma
+  /// has OpviewEnabled). Carries the comma's `IsMetric` setting.
+  void applyOpviewParams(Map<String, dynamic> data) {
+    final metric = parseBoolParam(data['IsMetric']);
+    if (metric != null) {
+      isMetric = metric;
+    }
+    // no notify — picked up on next modelV2
+  }
+
+  /// Accept bool, 0/1, or "0"/"1"/"true"/"false" param encodings.
+  static bool? parseBoolParam(dynamic v) {
+    if (v is bool) return v;
+    if (v is num) return v != 0;
+    if (v is String) {
+      final s = v.trim().toLowerCase();
+      if (s == '1' || s == 'true') return true;
+      if (s == '0' || s == 'false') return false;
+    }
+    return null;
   }
 
   // -- derived values --

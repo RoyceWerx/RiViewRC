@@ -14,6 +14,11 @@ const String kFlaggedMomentsFilename = 'riviewrc_flagged_moments.json';
 const String kFlaggedMomentsPrefsKey = 'riviewrc_flagged_moments_v1';
 
 const String kLoraManifestFilename = '5090_manifest.json';
+
+/// App-specific external files dir on Android. Readable by `adb pull` without
+/// root, and writable by the app itself with no storage permission (Android 10+).
+const String kAndroidExternalFilesDir =
+    '/storage/emulated/0/Android/data/com.roycewerx.riviewrc/files';
 const int kLoraManifestVersion = 1;
 const String kLoraManifestDevice = 'RiViewRC';
 
@@ -187,6 +192,7 @@ class FlaggedMoment {
 
 class FlaggedMomentStore extends ChangeNotifier {
   final Directory? _injectedDir;
+  final Directory? _externalMirrorDir;
   final Duration quickTagDuration;
   final bool enablePrefsBackup;
 
@@ -198,9 +204,11 @@ class FlaggedMomentStore extends ChangeNotifier {
 
   FlaggedMomentStore({
     Directory? storageDir,
+    Directory? externalMirrorDir,
     this.quickTagDuration = const Duration(seconds: 6),
     this.enablePrefsBackup = true,
-  }) : _injectedDir = storageDir {
+  })  : _injectedDir = storageDir,
+        _externalMirrorDir = externalMirrorDir {
     _resolvedPath = _resolveFilePath();
   }
 
@@ -274,6 +282,38 @@ class FlaggedMomentStore extends ChangeNotifier {
         debugPrint('[riviewrc] failed to parse flagged moments: $e');
       }
     }
+
+    if (_moments.isNotEmpty) {
+      _mirrorToExternal();
+    }
+  }
+
+  /// Directory for the adb-readable mirror, or null when mirroring is off.
+  /// On Android this is the app's own external files dir; elsewhere (desktop
+  /// tests, iOS) mirroring only happens when a directory is injected.
+  Directory? get _mirrorDir {
+    if (_externalMirrorDir != null) return _externalMirrorDir;
+    if (!kIsWeb && Platform.isAndroid) {
+      return Directory(kAndroidExternalFilesDir);
+    }
+    return null;
+  }
+
+  /// Best-effort copy of `riviewrc_flagged_moments.json` and
+  /// `5090_manifest.json` into the external files dir so they can be pulled
+  /// with `adb pull`. Never throws and never touches the internal store.
+  void _mirrorToExternal({DateTime? now}) {
+    try {
+      final dir = _mirrorDir;
+      if (dir == null) return;
+      if (!dir.existsSync()) {
+        dir.createSync(recursive: true);
+      }
+      File('${dir.path}/$kFlaggedMomentsFilename')
+          .writeAsStringSync(exportJsonString(), flush: true);
+      File('${dir.path}/$kLoraManifestFilename')
+          .writeAsStringSync(exportLoraManifestString(now: now), flush: true);
+    } catch (_) {}
   }
 
   /// Immediately record a flagged moment and show quick-tag chips briefly.
@@ -430,10 +470,12 @@ class FlaggedMomentStore extends ChangeNotifier {
       }
       file.writeAsStringSync(exportLoraManifestString(now: now), flush: true);
       _lastManifestPath = path;
+      _mirrorToExternal(now: now);
       notifyListeners();
       return path;
     } catch (e) {
       debugPrint('[riviewrc] 5090 manifest export failed: $e');
+      _mirrorToExternal(now: now);
       return '';
     }
   }
@@ -456,6 +498,8 @@ class FlaggedMomentStore extends ChangeNotifier {
         await prefs.setString(kFlaggedMomentsPrefsKey, encoded);
       } catch (_) {}
     }
+
+    _mirrorToExternal();
   }
 
   @override
