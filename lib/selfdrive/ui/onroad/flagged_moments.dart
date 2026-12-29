@@ -313,7 +313,9 @@ class FlaggedMomentStore extends ChangeNotifier {
           .writeAsStringSync(exportJsonString(), flush: true);
       File('${dir.path}/$kLoraManifestFilename')
           .writeAsStringSync(exportLoraManifestString(now: now), flush: true);
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[riviewrc] flagged moments external mirror failed: $e');
+    }
   }
 
   /// Immediately record a flagged moment and show quick-tag chips briefly.
