@@ -219,14 +219,33 @@ class _MiniTogglePill extends StatelessWidget {
         child: Ink(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
-            color: active
-                ? accent.withValues(alpha: 0.22)
-                : const Color(0xCC0B101A),
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: active
+                  ? [
+                      accent.withValues(alpha: 0.30),
+                      accent.withValues(alpha: 0.16),
+                    ]
+                  : const [Color(0xD8131E2E), Color(0xD8080E17)],
+            ),
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: active ? accent : const Color(0x44FFFFFF),
-              width: 1.2,
+              color: active ? accent.withValues(alpha: 0.90) : const Color(0x3DFFFFFF),
+              width: 1.0,
             ),
+            boxShadow: [
+              if (active)
+                BoxShadow(
+                  color: accent.withValues(alpha: 0.22),
+                  blurRadius: 12,
+                ),
+              const BoxShadow(
+                color: Color(0x66000000),
+                blurRadius: 10,
+                offset: Offset(0, 4),
+              ),
+            ],
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -279,20 +298,30 @@ class _JetlinkTelemetryStrip extends StatelessWidget {
       key: const Key('telemetry-strip'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: accent,
-          width: isChronosFallback ? 1.8 : 1.2,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: isChronosFallback
+              ? [const Color(0xEC4D3208), bgColor]
+              : [const Color(0xE0121E2E), bgColor],
         ),
-        boxShadow: isChronosFallback
-            ? [
-                BoxShadow(
-                  color: HudColors.jetlinkAmber.withValues(alpha: 0.35),
-                  blurRadius: 12,
-                ),
-              ]
-            : null,
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(
+          color: isChronosFallback ? accent : accent.withValues(alpha: 0.72),
+          width: isChronosFallback ? 1.6 : 1.0,
+        ),
+        boxShadow: [
+          if (isChronosFallback)
+            BoxShadow(
+              color: HudColors.jetlinkAmber.withValues(alpha: 0.35),
+              blurRadius: 14,
+            ),
+          const BoxShadow(
+            color: Color(0x70000000),
+            blurRadius: 14,
+            offset: Offset(0, 6),
+          ),
+        ],
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -325,6 +354,7 @@ class _JetlinkTelemetryStrip extends StatelessWidget {
               fontSize: 12,
               fontWeight: FontWeight.w700,
               fontFamily: 'monospace',
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
           const SizedBox(width: 6),
@@ -352,6 +382,7 @@ class _JetlinkTelemetryStrip extends StatelessWidget {
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
                   fontFamily: 'monospace',
+              fontFeatures: [FontFeature.tabularFigures()],
                 ),
               ),
               const SizedBox(height: 2),
@@ -376,6 +407,7 @@ class _JetlinkTelemetryStrip extends StatelessWidget {
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
                   fontFamily: 'monospace',
+              fontFeatures: [FontFeature.tabularFigures()],
                 ),
               ),
               const SizedBox(height: 2),
@@ -615,17 +647,24 @@ class _FlagMomentCluster extends StatelessWidget {
                   ),
                   decoration: BoxDecoration(
                     gradient: const LinearGradient(
-                      colors: [Color(0xFFE67E22), Color(0xFFD35400)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFFE4572E), Color(0xFFB33219)],
                     ),
                     borderRadius: BorderRadius.circular(28),
                     border: Border.all(
-                      color: const Color(0xFFFFC98B),
-                      width: 1.5,
+                      color: const Color(0xFFFFB48A),
+                      width: 1.2,
                     ),
                     boxShadow: const [
                       BoxShadow(
-                        color: Color(0x66E67E22),
-                        blurRadius: 16,
+                        color: Color(0x66D94B27),
+                        blurRadius: 18,
+                      ),
+                      BoxShadow(
+                        color: Color(0x70000000),
+                        blurRadius: 12,
+                        offset: Offset(0, 6),
                       ),
                     ],
                   ),
@@ -729,9 +768,20 @@ class _QuickControlDock extends StatelessWidget {
       child: DecoratedBox(
         key: const Key('quick-control-dock'),
         decoration: BoxDecoration(
-          color: const Color(0xE6090F1A),
+          gradient: const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xEB111C2D), Color(0xF0070C15)],
+          ),
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: const Color(0x553DDCFF), width: 1.2),
+          border: Border.all(color: const Color(0x4D7AC8FF), width: 1.0),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x88000000),
+              blurRadius: 22,
+              offset: Offset(0, 8),
+            ),
+          ],
         ),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -861,14 +911,29 @@ class _DockPill extends StatelessWidget {
         child: Ink(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           decoration: BoxDecoration(
-            color: active
-                ? accent.withValues(alpha: 0.22)
-                : const Color(0xFF141B27),
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: active
+                  ? [
+                      accent.withValues(alpha: 0.28),
+                      accent.withValues(alpha: 0.14),
+                    ]
+                  : const [Color(0xFF182233), Color(0xFF101724)],
+            ),
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: active ? accent : const Color(0x40FFFFFF),
-              width: 1.4,
+              color: active ? accent.withValues(alpha: 0.88) : const Color(0x36FFFFFF),
+              width: 1.0,
             ),
+            boxShadow: active
+                ? [
+                    BoxShadow(
+                      color: accent.withValues(alpha: 0.18),
+                      blurRadius: 10,
+                    ),
+                  ]
+                : null,
           ),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 36, minWidth: 118),
@@ -1004,6 +1069,7 @@ class _FlaggedMomentsDrawer extends StatelessWidget {
                             color: Colors.white70,
                             fontSize: 11,
                             fontFamily: 'monospace',
+              fontFeatures: [FontFeature.tabularFigures()],
                           ),
                         ),
                       ],
@@ -1130,6 +1196,7 @@ class _MomentCard extends StatelessWidget {
               color: Colors.white,
               fontSize: 12,
               fontFamily: 'monospace',
+              fontFeatures: [FontFeature.tabularFigures()],
             ),
           ),
           if (moment.maneuverCue.isNotEmpty) ...[
@@ -1150,6 +1217,7 @@ class _MomentCard extends StatelessWidget {
               color: Colors.white38,
               fontSize: 10,
               fontFamily: 'monospace',
+              fontFeatures: [FontFeature.tabularFigures()],
             ),
           ),
           const SizedBox(height: 8),

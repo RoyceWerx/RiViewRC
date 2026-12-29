@@ -7,7 +7,6 @@
 //   1. ClipRect -> ModelRenderer + HudRenderer + AlertRenderer
 //   2. EngagementBorder (on top of everything)
 
-import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -255,6 +254,10 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
 
   /// FSD-style 3D chase-cam vector layer
   Widget _vectorViewLayer(double screenW, double screenH, bool nightStealth) {
+    final ux = widget.uxController;
+    final bottomClearance = nightStealth
+        ? 0.0
+        : widget.uxBottomInset + ((ux?.quickDockOpen ?? true) ? 84.0 : 48.0);
     final externalPhase = widget.vectorAnimPhase;
     if (externalPhase != null) {
       return CustomPaint(
@@ -264,6 +267,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
           state: widget.uiState,
           animPhase: externalPhase,
           nightStealth: nightStealth,
+          bottomClearance: bottomClearance,
         ),
       );
     }
@@ -276,6 +280,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
           state: widget.uiState,
           animPhase: 0.0,
           nightStealth: nightStealth,
+          bottomClearance: bottomClearance,
         ),
       );
     }
@@ -288,6 +293,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
           state: widget.uiState,
           animPhase: clock.value,
           nightStealth: nightStealth,
+          bottomClearance: bottomClearance,
         ),
       ),
     );

@@ -151,6 +151,8 @@ class _DemoModeScreenState extends State<DemoModeScreen>
     s.calibHeight = [1.22];
     s.leadOne = null;
     s.leadTwo = null;
+    s.trafficVehicles = [];
+    s.activeScenario = _scenario.name;
     s.leftBlindspot = false;
     s.rightBlindspot = false;
     s.leftBlinker = false;
@@ -171,8 +173,38 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         speedMph = 70;
         cruiseMph = 70;
         s.navGuided.enabled = false;
-        s.leadOne = {'status': true, 'dRel': 38.0, 'yRel': 0.0, 'vRel': 0.0};
-        s.leftBlindspot = (_scenarioT % 6.0) > 3.2;
+        s.leadOne = {
+          'status': true,
+          'dRel': 36.0,
+          'yRel': 0.0,
+          'vRel': 0.0,
+          'type': 'suv',
+        };
+        final passD = 12.0 + ((_scenarioT * 6.5) % 48.0);
+        s.leftBlindspot = passD < 17.5;
+        s.trafficVehicles = [
+          {
+            'type': 'sedan',
+            'dRel': passD,
+            'xOffset': -3.75,
+            'vRel': 3.2,
+            'tone': 'silver',
+          },
+          {
+            'type': 'pickup',
+            'dRel': 27.0 + sin(_scenarioT * 0.45) * 3.0,
+            'xOffset': 3.85,
+            'vRel': -0.4,
+            'tone': 'slate',
+          },
+          {
+            'type': 'semi',
+            'dRel': 64.0,
+            'xOffset': 3.95,
+            'vRel': -0.8,
+            'tone': 'pearl',
+          },
+        ];
       case DemoScenario.turnSlowdown:
         // 42 -> 15 mph over ~6 s, then hold and loop gently
         final u = (_scenarioT / 6.0).clamp(0.0, 1.0);
@@ -182,10 +214,27 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         curve = 0.55;
         s.aEgo = -1.4;
         s.rightBlinker = true;
-        s.leadOne = {'status': true, 'dRel': 26.0, 'yRel': -1.1, 'vRel': -2.5};
+        s.leadOne = {
+          'status': true,
+          'dRel': 25.0,
+          'yRel': -0.8,
+          'vRel': -2.5,
+          'type': 'sedan',
+        };
+        s.trafficVehicles = [
+          {
+            'type': 'suv',
+            'dRel': 31.0,
+            'xOffset': -3.65,
+            'vRel': -1.8,
+            'braking': true,
+            'tone': 'midnight',
+          },
+        ];
         s.navGuided.active = true;
         s.navGuided.maneuverKind = NavManeuverKind.turn;
         s.navGuided.maneuverDirection = NavManeuverDirection.right;
+        s.navGuided.maneuverDistance = 42.0;
         s.navGuided.targetSpeedMs = _mphToMs(15);
       case DemoScenario.blinkerConfirm:
         speedMph = 32;
@@ -193,6 +242,22 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         curve = _blinkerFlicked ? 0.7 : 0.15;
         s.aEgo = _blinkerFlicked ? -1.1 : -0.3;
         s.rightBlinker = _blinkerFlicked;
+        s.leadOne = {
+          'status': true,
+          'dRel': 34.0,
+          'yRel': 0.0,
+          'vRel': -0.6,
+          'type': 'sedan',
+        };
+        s.trafficVehicles = [
+          {
+            'type': 'pickup',
+            'dRel': 22.0,
+            'xOffset': -3.7,
+            'vRel': 0.4,
+            'tone': 'graphite',
+          },
+        ];
         s.navGuided.maneuverKind = NavManeuverKind.turn;
         s.navGuided.maneuverDirection = NavManeuverDirection.right;
         s.navGuided.maneuverDistance = 85;
@@ -214,11 +279,28 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         curve = 0.65;
         s.aEgo = -0.9;
         s.rightBlinker = true;
+        s.leadOne = {
+          'status': true,
+          'dRel': 29.0,
+          'yRel': -0.4,
+          'vRel': -1.4,
+          'type': 'suv',
+        };
+        s.trafficVehicles = [
+          {
+            'type': 'sedan',
+            'dRel': 19.0,
+            'xOffset': -3.65,
+            'vRel': 0.5,
+            'tone': 'silver',
+          },
+        ];
         // 1.7s -> 0.0s, hold briefly, then loop
         final cycle = _scenarioT % 3.2;
         final remain = (1.7 - cycle).clamp(0.0, 1.7);
         s.navGuided.maneuverKind = NavManeuverKind.turn;
         s.navGuided.maneuverDirection = NavManeuverDirection.right;
+        s.navGuided.maneuverDistance = 44.0;
         s.navGuided.preActionS = remain;
         s.navGuided.aboutToFire = remain <= 0.05;
         s.navGuided.targetSpeedMs = _mphToMs(15);
@@ -231,7 +313,29 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         s.aEgo = -1.2;
         s.rightBlinker = true;
         s.leftBlindspot = true;
-        s.leadOne = {'status': true, 'dRel': 44.0, 'yRel': 0.2, 'vRel': -1.2};
+        s.leadOne = {
+          'status': true,
+          'dRel': 42.0,
+          'yRel': 0.2,
+          'vRel': -1.5,
+          'type': 'suv',
+        };
+        s.trafficVehicles = [
+          {
+            'type': 'sedan',
+            'dRel': 11.0,
+            'xOffset': -3.7,
+            'vRel': 1.8,
+            'tone': 'slate',
+          },
+          {
+            'type': 'semi',
+            'dRel': 48.0,
+            'xOffset': -3.85,
+            'vRel': -0.4,
+            'tone': 'pearl',
+          },
+        ];
         s.navGuided.active = true;
         s.navGuided.maneuverKind = NavManeuverKind.exit;
         s.navGuided.maneuverDirection = NavManeuverDirection.right;
@@ -244,6 +348,15 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         curveStart = 0.55;
         s.aEgo = -1.0;
         s.rightBlinker = true;
+        s.trafficVehicles = [
+          {
+            'type': 'suv',
+            'dRel': 34.0,
+            'xOffset': -3.2 + sin(_scenarioT * 0.9) * 1.6,
+            'vRel': -0.6,
+            'tone': 'silver',
+          },
+        ];
         s.navGuided.active = true;
         s.navGuided.maneuverKind = NavManeuverKind.roundabout;
         s.navGuided.maneuverDirection = NavManeuverDirection.right;
@@ -440,9 +553,20 @@ class _ScenarioBar extends StatelessWidget {
         alignment: Alignment.bottomCenter,
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: const Color(0xE60A0E17),
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xEB101928), Color(0xEE070C14)],
+            ),
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: const Color(0x553DDCFF)),
+            border: Border.all(color: const Color(0x4D7AC8FF), width: 1.0),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x88000000),
+                blurRadius: 20,
+                offset: Offset(0, 8),
+              ),
+            ],
           ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -586,13 +710,28 @@ class _GlassButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: const Color(0xCC0A0E17),
-      borderRadius: BorderRadius.circular(16),
+      color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(16),
-        child: Padding(
+        child: Ink(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xD8121C2C), Color(0xD8080E18)],
+            ),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0x44FFFFFF), width: 1.0),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x66000000),
+                blurRadius: 12,
+                offset: Offset(0, 4),
+              ),
+            ],
+          ),
           child: child,
         ),
       ),

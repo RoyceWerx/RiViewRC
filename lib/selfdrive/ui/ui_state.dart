@@ -89,6 +89,8 @@ class UIState extends ChangeNotifier {
   // radarState
   Map<String, dynamic>? leadOne;
   Map<String, dynamic>? leadTwo;
+  List<Map<String, dynamic>> trafficVehicles = [];
+  String activeScenario = '';
 
   // longitudinalPlan
   bool allowThrottle = true;

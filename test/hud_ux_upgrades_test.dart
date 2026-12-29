@@ -9,6 +9,7 @@ import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
 import 'package:opview/selfdrive/ui/onroad/flagged_moments.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
+import 'package:opview/selfdrive/ui/onroad/vector_view_painter.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 Future<void> _loadRoboto() async {
@@ -368,6 +369,84 @@ void main() {
       expect(find.byKey(const Key('flag-moment-button')), findsOneWidget);
       expect(find.byKey(const Key('toggle-vector-view')), findsOneWidget);
       expect(find.byKey(const Key('telemetry-strip')), findsOneWidget);
+      expect(find.byKey(const Key('quick-control-dock')), findsOneWidget);
+    });
+  });
+
+  group('FSD v14 3D Vector View & Red Canyon R1S framing', () {
+    test('ChaseCam3D projects 3D world consistently and clears bottom dock', () {
+      const tabletSize = Size(1280, 800);
+      final st = UIState()
+        ..vEgo = 31.3
+        ..steeringAngleDeg = 0.0;
+      addTearDown(st.dispose);
+
+      // With Demo bar + Quick-Control Dock open (~220px clearance)
+      final painter = FsdVectorViewPainter(
+        state: st,
+        animPhase: 0.25,
+        bottomClearance: 220.0,
+      );
+
+      final egoGroundY = painter.computeEgoGroundY(tabletSize);
+      // Ego R1S ground must sit cleanly above the dock top edge (800 - 220 = 580)
+      expect(egoGroundY, lessThan(tabletSize.height - 220.0));
+
+      final pNear = painter.projectPoint(tabletSize, 0.0, 0.0, 0.0);
+      final pFar = painter.projectPoint(tabletSize, 0.0, 0.0, 60.0);
+      final pRoof = painter.projectPoint(tabletSize, 0.0, 1.87, 0.0);
+      final pLeft = painter.projectPoint(tabletSize, -1.04, 0.0, 0.0);
+      final pRight = painter.projectPoint(tabletSize, 1.04, 0.0, 0.0);
+
+      // Farther points converge upward toward horizon
+      expect(pFar.dy, lessThan(pNear.dy));
+      // Higher elevation projects above road surface
+      expect(pRoof.dy, lessThan(pNear.dy));
+      // Left/right symmetry at zero steering
+      expect(pLeft.dx, lessThan(pNear.dx));
+      expect(pRight.dx, greaterThan(pNear.dx));
+      expect((pNear.dx - pLeft.dx), closeTo(pRight.dx - pNear.dx, 0.5));
+      // Red Canyon metallic palette sanity
+      expect(RedCanyonPalette.bright, const Color(0xFFD94B27));
+    });
+
+    testWidgets('3D Vector View renders Red Canyon R1S & multi-lane traffic across all 6 scenarios',
+        (tester) async {
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final tmpDir = Directory.systemTemp.createTempSync('riviewrc_fsd_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(home: DemoModeScreen(storageDir: tmpDir)),
+      );
+      await tester.pump();
+
+      // Switch to 3D Vector View
+      await tester.tap(find.byKey(const Key('toggle-vector-view')));
+      await tester.pump();
+      expect(find.byKey(const Key('fsd-vector-view')), findsOneWidget);
+
+      // Cycle through all 6 scenarios cleanly in 3D Vector View
+      for (final sc in DemoScenario.values) {
+        final chip = find.byKey(Key('scenario-${sc.name}'));
+        await tester.tap(chip);
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(find.byKey(const Key('fsd-vector-view')), findsOneWidget);
+      }
+
+      // Toggle Night Stealth on and off in 3D Vector View
+      await tester.tap(find.byKey(const Key('toggle-night-stealth')));
+      await tester.pump();
+      expect(find.byKey(const Key('fsd-vector-view')), findsOneWidget);
+      expect(find.byKey(const Key('exit-night-stealth')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('exit-night-stealth')));
+      await tester.pump();
       expect(find.byKey(const Key('quick-control-dock')), findsOneWidget);
     });
   });

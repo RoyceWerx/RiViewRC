@@ -1,8 +1,8 @@
 // HUD renderer — speed display + MAX cruise box + nav-guided / Jetlink pills
 // ported from openpilot selfdrive/ui/onroad/hud_renderer.py
 //
-// all layout at 1080p reference, scaled by screenHeight/1080.
-// one widget, draw sections: set speed box + current speed + optional cues.
+// Upgraded with Tesla FSD v14 glassmorphic surfaces, 1px specular hairline
+// borders, smooth ambient shadows, and tabular numerals.
 
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
@@ -21,7 +21,7 @@ const _fontSetSpeed = 90.0;
 
 // nav / jetlink pill layout (1080p reference)
 const _pillFont = 28.0;
-const _pillPadH = 22.0;
+const _pillPadH = 24.0;
 const _pillPadV = 12.0;
 const _pillRadius = 22.0;
 const _cueTop = 290.0; // below speed unit, clear of MAX box + lead chevrons
@@ -29,7 +29,7 @@ const _jetlinkTop = 48.0;
 const _jetlinkRight = 40.0;
 const _jetlinkFont = 22.0;
 
-// -- colors (hud_renderer.py:37-51) --
+// -- colors (hud_renderer.py:37-51 + FSD v14 / Red Canyon accents) --
 
 class HudColors {
   static const white = Color(0xFFFFFFFF);
@@ -38,23 +38,30 @@ class HudColors {
   static const engaged = Color(0xFF80D8A6);
   static const grey = Color(0xFFA6A6A6);
   static const darkGrey = Color(0xFF727272);
-  static const blackTranslucent = Color(0xA6000000);
+  static const blackTranslucent = Color(0xB8080D16);
+  static const glassTop = Color(0xD6121C2B);
+  static const glassBottom = Color(0xC8070C14);
   static const whiteTranslucent = Color(0xC8FFFFFF);
-  static const borderTranslucent = Color(0x4BFFFFFF);
-  static const headerGradientStart = Color(0x72000000);
+  static const borderTranslucent = Color(0x52FFFFFF);
+  static const specularTop = Color(0x66FFFFFF);
+  static const headerGradientStart = Color(0x8403060B);
   static const headerGradientEnd = Color(0x00000000);
 
+  // Red Canyon R1S signature accent
+  static const redCanyon = Color(0xFFD94B27);
+  static const redCanyonGlow = Color(0xFFF47C48);
+
   // FSD-style nav-guided cues
-  static const slowdownBlue = Color(0xFF2F80ED);
-  static const slowdownBlueFill = Color(0xE01B4F9C);
+  static const slowdownBlue = Color(0xFF3890FF);
+  static const slowdownBlueFill = Color(0xE6143972);
   static const preActionCyan = Color(0xFF3DDCFF);
-  static const preActionFill = Color(0xE0145A72);
+  static const preActionFill = Color(0xE60F465C);
 
   // Jetlink / Springbock
   static const jetlinkTeal = Color(0xFF2EC4B6);
-  static const jetlinkTealFill = Color(0xE00F4F4A);
+  static const jetlinkTealFill = Color(0xE60B3E3B);
   static const jetlinkAmber = Color(0xFFE8A838);
-  static const jetlinkAmberFill = Color(0xE05A3D0E);
+  static const jetlinkAmberFill = Color(0xE852360A);
 }
 
 class HudRenderer extends StatelessWidget {
@@ -83,13 +90,15 @@ class HudRenderer extends StatelessWidget {
     );
   }
 
-  /// top gradient bar: black → transparent
+  /// top gradient bar: deep slate-black -> transparent
   Widget _headerGradient() {
     return Positioned(
-      top: 0, left: 0, right: 0,
+      top: 0,
+      left: 0,
+      right: 0,
       height: _headerHeight * scale,
       child: Container(
-        decoration: BoxDecoration(
+        decoration: const BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
@@ -100,24 +109,31 @@ class HudRenderer extends StatelessWidget {
     );
   }
 
-  /// MAX speed box: rounded rect with border, "MAX" + speed value
+  /// MAX speed box: FSD v14 frosted dark glass card with top specular hairline
   Widget _setSpeedBox() {
-    final setSpeedWidth = uiState.isMetric ? _setSpeedWidthMetric : _setSpeedWidthImperial;
-    final xOffset = 60.0 * scale + (_setSpeedWidthImperial - setSpeedWidth) / 2 * scale;
+    final setSpeedWidth =
+        uiState.isMetric ? _setSpeedWidthMetric : _setSpeedWidthImperial;
+    final xOffset =
+        60.0 * scale + (_setSpeedWidthImperial - setSpeedWidth) / 2 * scale;
 
-    // colors depend on engagement status
     Color maxColor = HudColors.grey;
     Color speedColor = HudColors.darkGrey;
+    Color accentBorder = HudColors.borderTranslucent;
     if (uiState.isCruiseSet) {
       speedColor = HudColors.white;
       switch (uiState.status) {
-        case UIStatus.engaged: maxColor = HudColors.engaged;
-        case UIStatus.disengaged: maxColor = HudColors.disengaged;
-        case UIStatus.override_: maxColor = HudColors.override_;
+        case UIStatus.engaged:
+          maxColor = HudColors.engaged;
+          accentBorder = HudColors.engaged.withValues(alpha: 0.48);
+        case UIStatus.disengaged:
+          maxColor = HudColors.disengaged;
+        case UIStatus.override_:
+          maxColor = HudColors.override_;
       }
     }
 
     final speedText = uiState.isCruiseSet ? '${uiState.setSpeed.round()}' : '\u2013';
+    final radius = 0.35 * _setSpeedHeight * scale / 2;
 
     return Positioned(
       left: xOffset,
@@ -126,27 +142,66 @@ class HudRenderer extends StatelessWidget {
         width: setSpeedWidth * scale,
         height: _setSpeedHeight * scale,
         decoration: BoxDecoration(
-          color: HudColors.blackTranslucent,
-          borderRadius: BorderRadius.circular(0.35 * _setSpeedHeight * scale / 2),
-          border: Border.all(color: HudColors.borderTranslucent, width: 6 * scale),
+          gradient: const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [HudColors.glassTop, HudColors.glassBottom],
+          ),
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(color: accentBorder, width: 3.2 * scale),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0x88000000),
+              blurRadius: 24 * scale,
+              offset: Offset(0, 10 * scale),
+            ),
+          ],
         ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+        child: Stack(
           children: [
-            Text('MAX',
-              style: TextStyle(
-                color: maxColor,
-                fontSize: _fontMaxSpeed * scale,
-                fontWeight: FontWeight.w600,
-                height: 1.2,
+            // Subtle 1px luminous top-edge specular hairline
+            Positioned(
+              top: 0,
+              left: radius * 0.5,
+              right: radius * 0.5,
+              height: max(1.0, 1.8 * scale),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      Colors.transparent,
+                      HudColors.specularTop,
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
               ),
             ),
-            Text(speedText,
-              style: TextStyle(
-                color: speedColor,
-                fontSize: _fontSetSpeed * scale,
-                fontWeight: FontWeight.bold,
-                height: 1.1,
+            Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    'MAX',
+                    style: TextStyle(
+                      color: maxColor,
+                      fontSize: _fontMaxSpeed * scale,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.4 * scale,
+                      height: 1.2,
+                    ),
+                  ),
+                  Text(
+                    speedText,
+                    style: TextStyle(
+                      color: speedColor,
+                      fontSize: _fontSetSpeed * scale,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      height: 1.08,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -155,7 +210,7 @@ class HudRenderer extends StatelessWidget {
     );
   }
 
-  /// current speed: big bold number, centered
+  /// current speed: big crisp tabular number, centered
   Widget _currentSpeed() {
     final speedText = '${uiState.displaySpeed.round()}';
     final unitText = uiState.isMetric ? 'km/h' : 'mph';
@@ -168,22 +223,36 @@ class HudRenderer extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Text(speedText,
+          Text(
+            speedText,
             style: TextStyle(
               color: nightStealth ? const Color(0xFFD8E2EC) : HudColors.white,
               fontSize: _fontCurrentSpeed * scale,
-              fontWeight: FontWeight.bold,
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              letterSpacing: -2.0 * scale,
               height: 1.0,
+              shadows: nightStealth
+                  ? null
+                  : [
+                      Shadow(
+                        color: const Color(0x88000000),
+                        blurRadius: 18 * scale,
+                        offset: Offset(0, 4 * scale),
+                      ),
+                    ],
             ),
           ),
-          Text(unitText,
+          Text(
+            unitText,
             style: TextStyle(
               color: nightStealth
                   ? const Color(0x88B0C0D0)
                   : HudColors.whiteTranslucent,
               fontSize: _fontSpeedUnit * scale,
               fontWeight: FontWeight.w500,
-              height: 1.2,
+              letterSpacing: 0.8 * scale,
+              height: 1.18,
             ),
           ),
         ],
@@ -198,7 +267,8 @@ class HudRenderer extends StatelessWidget {
       case NavGuidedHudMode.slowdown:
         return [
           _centeredPill(
-            text: formatNavGuidedSlowdownCue(uiState.navGuided, isMetric: uiState.isMetric),
+            text: formatNavGuidedSlowdownCue(uiState.navGuided,
+                isMetric: uiState.isMetric),
             fill: HudColors.slowdownBlueFill,
             border: HudColors.slowdownBlue,
             pulse: false,
@@ -259,7 +329,7 @@ class HudRenderer extends StatelessWidget {
         border: fallback ? HudColors.jetlinkAmber : HudColors.jetlinkTeal,
         scale: scale,
         fontSize: _jetlinkFont,
-        padH: 16,
+        padH: 18,
         padV: 8,
         radius: 16,
         pulse: false,
@@ -268,7 +338,7 @@ class HudRenderer extends StatelessWidget {
   }
 }
 
-/// Compact translucent pill; optional subtle pulse for Auto pre-action.
+/// FSD v14 frosted glassmorphic pill with luminous border & subtle drop shadow.
 class _HudPill extends StatefulWidget {
   final String text;
   final Color fill;
@@ -323,7 +393,7 @@ class _HudPillState extends State<_HudPill> with SingleTickerProviderStateMixin 
       vsync: this,
       duration: const Duration(milliseconds: 900),
     )..repeat(reverse: true);
-    _opacity = Tween<double>(begin: 0.72, end: 1.0).animate(
+    _opacity = Tween<double>(begin: 0.76, end: 1.0).animate(
       CurvedAnimation(parent: _controller!, curve: Curves.easeInOut),
     );
   }
@@ -342,9 +412,30 @@ class _HudPillState extends State<_HudPill> with SingleTickerProviderStateMixin 
         vertical: widget.padV * widget.scale,
       ),
       decoration: BoxDecoration(
-        color: widget.fill,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color.lerp(widget.fill, Colors.white, 0.08)!,
+            widget.fill,
+          ],
+        ),
         borderRadius: BorderRadius.circular(widget.radius * widget.scale),
-        border: Border.all(color: widget.border, width: 2.5 * widget.scale),
+        border: Border.all(
+          color: widget.border.withValues(alpha: 0.88),
+          width: 2.0 * widget.scale,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: widget.border.withValues(alpha: 0.24),
+            blurRadius: 16 * widget.scale,
+          ),
+          BoxShadow(
+            color: const Color(0x70000000),
+            blurRadius: 12 * widget.scale,
+            offset: Offset(0, 6 * widget.scale),
+          ),
+        ],
       ),
       child: Text(
         widget.text,
@@ -355,8 +446,9 @@ class _HudPillState extends State<_HudPill> with SingleTickerProviderStateMixin 
           color: HudColors.white,
           fontSize: widget.fontSize * widget.scale,
           fontWeight: FontWeight.w600,
+          fontFeatures: const [FontFeature.tabularFigures()],
           height: 1.15,
-          letterSpacing: 0.2,
+          letterSpacing: 0.25,
         ),
       ),
     );
@@ -365,3 +457,5 @@ class _HudPillState extends State<_HudPill> with SingleTickerProviderStateMixin 
     return FadeTransition(opacity: _opacity!, child: child);
   }
 }
+
+double max(double a, double b) => a > b ? a : b;
