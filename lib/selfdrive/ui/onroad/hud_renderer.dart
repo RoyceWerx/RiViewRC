@@ -60,18 +60,25 @@ class HudColors {
 class HudRenderer extends StatelessWidget {
   final UIState uiState;
   final double scale;
+  final bool nightStealth;
 
-  const HudRenderer({super.key, required this.uiState, required this.scale});
+  const HudRenderer({
+    super.key,
+    required this.uiState,
+    required this.scale,
+    this.nightStealth = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     return Stack(
       children: [
-        _headerGradient(),
-        if (uiState.isCruiseAvailable) _setSpeedBox(),
+        if (!nightStealth) _headerGradient(),
+        if (!nightStealth && uiState.isCruiseAvailable) _setSpeedBox(),
         _currentSpeed(),
         ..._navGuidedCues(),
-        if (formatJetlinkStatusPill(uiState.jetlink) != null) _jetlinkPill(),
+        if (!nightStealth && formatJetlinkStatusPill(uiState.jetlink) != null)
+          _jetlinkPill(),
       ],
     );
   }
@@ -163,7 +170,7 @@ class HudRenderer extends StatelessWidget {
         children: [
           Text(speedText,
             style: TextStyle(
-              color: HudColors.white,
+              color: nightStealth ? const Color(0xFFD8E2EC) : HudColors.white,
               fontSize: _fontCurrentSpeed * scale,
               fontWeight: FontWeight.bold,
               height: 1.0,
@@ -171,7 +178,9 @@ class HudRenderer extends StatelessWidget {
           ),
           Text(unitText,
             style: TextStyle(
-              color: HudColors.whiteTranslucent,
+              color: nightStealth
+                  ? const Color(0x88B0C0D0)
+                  : HudColors.whiteTranslucent,
               fontSize: _fontSpeedUnit * scale,
               fontWeight: FontWeight.w500,
               height: 1.2,

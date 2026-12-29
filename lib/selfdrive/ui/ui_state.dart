@@ -31,6 +31,28 @@ class UIState extends ChangeNotifier {
   double vEgoCluster = 0.0;
   double vCruiseCluster = 0.0;
   bool vEgoClusterSeen = false;
+  double steeringAngleDeg = 0.0;
+  double aEgo = 0.0;
+  double lateralG = 0.0;
+  bool leftBlindspot = false;
+  bool rightBlindspot = false;
+  bool leftBlinker = false;
+  bool rightBlinker = false;
+
+  // optional route identifier (for Flag Moment metadata)
+  String routeName = '';
+
+  // rolling Jetlink inference latency samples (ms) for telemetry sparkline
+  final List<double> jetlinkLatencyHistory = [];
+  static const int maxJetlinkHistory = 24;
+
+  void recordJetlinkLatency(double ms) {
+    if (ms <= 0) return;
+    jetlinkLatencyHistory.add(ms);
+    if (jetlinkLatencyHistory.length > maxJetlinkHistory) {
+      jetlinkLatencyHistory.removeAt(0);
+    }
+  }
 
   // selfdriveState
   bool enabled = false;
@@ -124,6 +146,29 @@ class UIState extends ChangeNotifier {
     vEgoCluster = (data['vEgoCluster'] as num?)?.toDouble() ?? 0.0;
     vCruiseCluster = (data['vCruiseCluster'] as num?)?.toDouble() ?? 0.0;
     if (!vEgoClusterSeen && vEgoCluster != 0.0) vEgoClusterSeen = true;
+    steeringAngleDeg = (data['steeringAngleDeg'] as num?)?.toDouble() ?? steeringAngleDeg;
+    aEgo = (data['aEgo'] as num?)?.toDouble() ?? aEgo;
+    if (data.containsKey('aEgoLat') && data['aEgoLat'] is num) {
+      lateralG = ((data['aEgoLat'] as num).toDouble()) / 9.80665;
+    } else if (data.containsKey('steeringAngleDeg')) {
+      // Estimate lateral G for R1S (3.45m wheelbase, ~14.5:1 steering ratio)
+      final steerRad = steeringAngleDeg * 3.141592653589793 / 180.0;
+      final wheelRad = steerRad / 14.5;
+      final aLat = (vEgo * vEgo * wheelRad) / 3.45;
+      lateralG = (aLat / 9.80665).clamp(-1.2, 1.2);
+    }
+    if (data.containsKey('leftBlindspot')) {
+      leftBlindspot = data['leftBlindspot'] as bool? ?? false;
+    }
+    if (data.containsKey('rightBlindspot')) {
+      rightBlindspot = data['rightBlindspot'] as bool? ?? false;
+    }
+    if (data.containsKey('leftBlinker')) {
+      leftBlinker = data['leftBlinker'] as bool? ?? false;
+    }
+    if (data.containsKey('rightBlinker')) {
+      rightBlinker = data['rightBlinker'] as bool? ?? false;
+    }
     // no notify — picked up on next modelV2
   }
 
@@ -225,12 +270,19 @@ class UIState extends ChangeNotifier {
   /// Optional Jetlink / Springbock status from opview_slim.
   void applyJetlink(Map<String, dynamic>? data) {
     applyJetlinkMap(jetlink, data);
+    if (jetlink.present && jetlink.frameTimeMs > 0) {
+      recordJetlinkLatency(jetlink.frameTimeMs);
+    }
     // no notify — picked up on next modelV2
   }
 
   void applyDeviceState(Map<String, dynamic> data) {
     deviceType = data['deviceType'] as String? ?? '';
     started = data['started'] as bool? ?? started;
+    final route = data['route'] as String?;
+    if (route != null && route.isNotEmpty) {
+      routeName = route;
+    }
     // no notify — picked up on next modelV2
   }
 

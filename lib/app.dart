@@ -6,6 +6,7 @@ import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
 import 'package:opview/services/connection_manager.dart';
 import 'package:opview/selfdrive/ui/demo_mode.dart';
+import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
 
 class OpviewApp extends StatefulWidget {
   const OpviewApp({super.key});
@@ -16,6 +17,7 @@ class OpviewApp extends StatefulWidget {
 
 class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   late final UIState _uiState;
+  late final HudUxController _uxController;
   late final ConnectionManager _connectionManager;
 
   @override
@@ -23,6 +25,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _uiState = UIState();
+    _uxController = HudUxController()..init();
     _connectionManager = ConnectionManager(_uiState);
     _connectionManager.start();
   }
@@ -32,6 +35,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     // async cleanup — best-effort, State.dispose() is sync
     _connectionManager.dispose();
+    _uxController.dispose();
     _uiState.dispose();
     super.dispose();
   }
@@ -62,6 +66,8 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
           builder: (context) => AugmentedRoadView(
             uiState: _uiState,
             videoRenderer: _connectionManager.videoRenderer,
+            uxController: _uxController,
+            uxSource: 'live',
             onDemoPressed: () {
               Navigator.of(context).push(
                 MaterialPageRoute<void>(

@@ -10,7 +10,10 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
+import 'dart:io';
+
 import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
+import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 enum DemoScenario {
@@ -34,7 +37,10 @@ extension DemoScenarioLabel on DemoScenario {
 }
 
 class DemoModeScreen extends StatefulWidget {
-  const DemoModeScreen({super.key});
+  /// Optional storage directory for Flag Moment JSON bookmarks (used in tests).
+  final Directory? storageDir;
+
+  const DemoModeScreen({super.key, this.storageDir});
 
   @override
   State<DemoModeScreen> createState() => _DemoModeScreenState();
@@ -43,29 +49,48 @@ class DemoModeScreen extends StatefulWidget {
 class _DemoModeScreenState extends State<DemoModeScreen>
     with SingleTickerProviderStateMixin {
   late final UIState _state;
+  late final HudUxController _uxController;
   late final AnimationController _clock;
   DemoScenario _scenario = DemoScenario.highwayCruise;
   bool _barOpen = true;
   bool _chronosFallback = false;
   bool _blinkerFlicked = false;
   double _scenarioT = 0;
+  int _latencyTick = 0;
   Duration _lastElapsed = Duration.zero;
 
   @override
   void initState() {
     super.initState();
     _state = UIState();
+    _uxController = HudUxController(
+      storageDir: widget.storageDir,
+      persistPreferences: widget.storageDir == null,
+    )..addListener(_onUxChanged);
+    _uxController.init();
     _clock = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 8),
     )..addListener(_onTick);
     _clock.repeat();
+    // Seed initial Jetlink latency history so sparkline renders immediately
+    for (final v in const [20.0, 21.0, 22.0, 20.5, 21.0, 21.5, 21.0]) {
+      _state.recordJetlinkLatency(v);
+    }
+    _applyScenario();
+  }
+
+  void _onUxChanged() {
+    if (!mounted) return;
+    setState(() {});
     _applyScenario();
   }
 
   @override
   void dispose() {
     _clock.dispose();
+    _uxController.removeListener(_onUxChanged);
+    _uxController.dispose();
     _state.dispose();
     super.dispose();
   }
@@ -126,6 +151,11 @@ class _DemoModeScreenState extends State<DemoModeScreen>
     s.calibHeight = [1.22];
     s.leadOne = null;
     s.leadTwo = null;
+    s.leftBlindspot = false;
+    s.rightBlindspot = false;
+    s.leftBlinker = false;
+    s.rightBlinker = false;
+    s.aEgo = 0.0;
 
     s.navGuided.clear();
     s.navGuided.enabled = true;
@@ -141,6 +171,8 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         speedMph = 70;
         cruiseMph = 70;
         s.navGuided.enabled = false;
+        s.leadOne = {'status': true, 'dRel': 38.0, 'yRel': 0.0, 'vRel': 0.0};
+        s.leftBlindspot = (_scenarioT % 6.0) > 3.2;
       case DemoScenario.turnSlowdown:
         // 42 -> 15 mph over ~6 s, then hold and loop gently
         final u = (_scenarioT / 6.0).clamp(0.0, 1.0);
@@ -148,6 +180,9 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         speedMph = 42 + (15 - 42) * eased;
         cruiseMph = 45;
         curve = 0.55;
+        s.aEgo = -1.4;
+        s.rightBlinker = true;
+        s.leadOne = {'status': true, 'dRel': 26.0, 'yRel': -1.1, 'vRel': -2.5};
         s.navGuided.active = true;
         s.navGuided.maneuverKind = NavManeuverKind.turn;
         s.navGuided.maneuverDirection = NavManeuverDirection.right;
@@ -156,11 +191,18 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         speedMph = 32;
         cruiseMph = 35;
         curve = _blinkerFlicked ? 0.7 : 0.15;
+        s.aEgo = _blinkerFlicked ? -1.1 : -0.3;
+        s.rightBlinker = _blinkerFlicked;
         s.navGuided.maneuverKind = NavManeuverKind.turn;
         s.navGuided.maneuverDirection = NavManeuverDirection.right;
         s.navGuided.maneuverDistance = 85;
         s.navGuided.targetSpeedMs = _mphToMs(15);
-        if (_blinkerFlicked) {
+        if (_uxController.triggerMode == NavTriggerMode.auto && !_blinkerFlicked) {
+          final cycle = _scenarioT % 3.2;
+          final remain = (1.7 - cycle).clamp(0.0, 1.7);
+          s.navGuided.preActionS = remain;
+          s.navGuided.aboutToFire = remain <= 0.05;
+        } else if (_blinkerFlicked) {
           s.navGuided.active = true;
           s.navGuided.awaitingConfirm = false;
         } else {
@@ -170,6 +212,8 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         speedMph = 28;
         cruiseMph = 35;
         curve = 0.65;
+        s.aEgo = -0.9;
+        s.rightBlinker = true;
         // 1.7s -> 0.0s, hold briefly, then loop
         final cycle = _scenarioT % 3.2;
         final remain = (1.7 - cycle).clamp(0.0, 1.7);
@@ -184,6 +228,10 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         cruiseMph = 70;
         exitShift = 3.4;
         curve = 0.25;
+        s.aEgo = -1.2;
+        s.rightBlinker = true;
+        s.leftBlindspot = true;
+        s.leadOne = {'status': true, 'dRel': 44.0, 'yRel': 0.2, 'vRel': -1.2};
         s.navGuided.active = true;
         s.navGuided.maneuverKind = NavManeuverKind.exit;
         s.navGuided.maneuverDirection = NavManeuverDirection.right;
@@ -194,16 +242,32 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         // late turn window: path stays straight, then bends
         curve = 0.9;
         curveStart = 0.55;
+        s.aEgo = -1.0;
+        s.rightBlinker = true;
         s.navGuided.active = true;
         s.navGuided.maneuverKind = NavManeuverKind.roundabout;
         s.navGuided.maneuverDirection = NavManeuverDirection.right;
         s.navGuided.targetSpeedMs = _mphToMs(13);
     }
 
+    // Reflect Speed Limit Assist (+5) pill interactively on cruise speed
+    final effectiveCruiseMph =
+        _uxController.speedLimitAssistPlus5 ? cruiseMph : max(15.0, cruiseMph - 5.0);
+
     s.vEgo = _mphToMs(speedMph);
     s.vEgoCluster = s.vEgo;
     s.vEgoClusterSeen = true;
-    s.vCruiseCluster = _mphToKph(cruiseMph);
+    s.vCruiseCluster = _mphToKph(effectiveCruiseMph);
+
+    // Populate live steering angle & lateral-G for telemetry strip + 3D R1S yaw
+    final personalityGain = switch (_uxController.personality) {
+      DrivingPersonality.chill => 0.85,
+      DrivingPersonality.standard => 1.0,
+      DrivingPersonality.aggressive => 1.18,
+    };
+    final wave = sin(_scenarioT * 1.3) * 1.2;
+    s.steeringAngleDeg = (curve * 28.0 + exitShift * 2.1 + wave) * personalityGain;
+    s.lateralG = ((curve * 0.24 + exitShift * 0.025) * personalityGain).clamp(-0.6, 0.6);
 
     _fillGeometry(s, curve: curve, curveStart: curveStart, exitShift: exitShift);
     _applyJetlink(s);
@@ -224,6 +288,10 @@ class _DemoModeScreenState extends State<DemoModeScreen>
       s.jetlink.modelName = 'Springbock';
       s.jetlink.transport = 'usb';
       s.jetlink.frameTimeMs = 21;
+      _latencyTick++;
+      if (_latencyTick % 12 == 0) {
+        s.recordJetlinkLatency(21.0 + sin(_scenarioT * 2.2) * 1.8);
+      }
     }
   }
 
@@ -279,6 +347,11 @@ class _DemoModeScreenState extends State<DemoModeScreen>
             listenable: _state,
             builder: (context, _) => AugmentedRoadView(
               uiState: _state,
+              uxController: _uxController,
+              uxSource: 'demo',
+              scenarioLabel: _scenario.label,
+              uxBottomInset: _barOpen ? 136 : 56,
+              vectorAnimPhase: _clock.value,
               background: AnimatedBuilder(
                 animation: _clock,
                 builder: (context, _) => CustomPaint(
@@ -291,43 +364,45 @@ class _DemoModeScreenState extends State<DemoModeScreen>
               ),
             ),
           ),
-          SafeArea(
-            child: Align(
-              alignment: Alignment.topLeft,
-              child: Padding(
-                padding: const EdgeInsets.only(left: 18, top: 14),
-                child: _GlassButton(
-                  key: const Key('exit-demo'),
-                  onTap: () => Navigator.of(context).maybePop(),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.close_rounded, color: Colors.white, size: 18),
-                      SizedBox(width: 6),
-                      Text('Exit Demo',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 14)),
-                    ],
+          if (!_uxController.nightStealthEnabled)
+            SafeArea(
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 18, top: 14),
+                  child: _GlassButton(
+                    key: const Key('exit-demo'),
+                    onTap: () => Navigator.of(context).maybePop(),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.close_rounded, color: Colors.white, size: 18),
+                        SizedBox(width: 6),
+                        Text('Exit Demo',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 14)),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-          Align(
-            alignment: Alignment.bottomCenter,
-            child: _ScenarioBar(
-              open: _barOpen,
-              scenario: _scenario,
-              chronosFallback: _chronosFallback,
-              blinkerFlicked: _blinkerFlicked,
-              onToggle: () => setState(() => _barOpen = !_barOpen),
-              onSelect: _select,
-              onJetlink: _toggleJetlink,
-              onFlickBlinker: _flickBlinker,
+          if (!_uxController.nightStealthEnabled)
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: _ScenarioBar(
+                open: _barOpen,
+                scenario: _scenario,
+                chronosFallback: _chronosFallback,
+                blinkerFlicked: _blinkerFlicked,
+                onToggle: () => setState(() => _barOpen = !_barOpen),
+                onSelect: _select,
+                onJetlink: _toggleJetlink,
+                onFlickBlinker: _flickBlinker,
+              ),
             ),
-          ),
         ],
       ),
     );
