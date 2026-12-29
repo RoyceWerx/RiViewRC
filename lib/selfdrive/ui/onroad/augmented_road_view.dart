@@ -19,6 +19,7 @@ import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_overlay.dart';
 import 'package:opview/selfdrive/ui/onroad/vector_view_painter.dart';
 import 'package:opview/selfdrive/ui/onroad/vehicle_sprites.dart';
+import 'package:opview/selfdrive/ui/onroad/connect_overlay.dart';
 
 // -- border colors (augmented_road_view.py:23-27) --
 
@@ -188,6 +189,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
                           uiState: widget.uiState,
                           scale: scale,
                           nightStealth: nightStealth,
+                          hideJetlinkPill: ux != null && ux.telemetryStripOpen,
                         ),
                         AlertRenderer(uiState: widget.uiState, scale: scale),
                       ],
@@ -216,43 +218,12 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
                   bottomInset: widget.uxBottomInset,
                 ),
 
-              // layer 3: connecting overlay with rolling status log
+              // layer 3: Tesla-FSD / Rivian-dark standby & connection screen
               if (!widget.uiState.isConnected)
-                Container(
-                  color: const Color(0xCC000000),
-                  alignment: Alignment.center,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'Connecting…',
-                        style: TextStyle(
-                          color: const Color(0x99FFFFFF),
-                          fontSize: 40 * scale,
-                          fontWeight: FontWeight.w300,
-                        ),
-                      ),
-                      SizedBox(height: 20 * scale),
-                      ...widget.uiState.connectionLog.map((line) => Text(
-                        line,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: const Color(0x66FFFFFF),
-                          fontSize: 16 * scale,
-                          fontFamily: 'monospace',
-                          fontWeight: FontWeight.w300,
-                        ),
-                      )),
-                      if (widget.onDemoPressed != null) ...[
-                        SizedBox(height: 36 * scale),
-                        _DemoLaunchButton(
-                          scale: scale,
-                          onPressed: widget.onDemoPressed!,
-                        ),
-                      ],
-                    ],
-                  ),
+                ConnectStandbyOverlay(
+                  uiState: widget.uiState,
+                  scale: scale,
+                  onDemoPressed: widget.onDemoPressed,
                 ),
             ],
           ),
@@ -469,58 +440,3 @@ class _EngagementBorderPainter extends CustomPainter {
     old.status != status || old.borderSize != borderSize;
 }
 
-/// Prominent entry into the offline interactive demo.
-class _DemoLaunchButton extends StatelessWidget {
-  final double scale;
-  final VoidCallback onPressed;
-
-  const _DemoLaunchButton({required this.scale, required this.onPressed});
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        key: const Key('try-interactive-demo'),
-        onTap: onPressed,
-        borderRadius: BorderRadius.circular(28 * scale),
-        child: Ink(
-          padding: EdgeInsets.symmetric(
-            horizontal: 36 * scale,
-            vertical: 16 * scale,
-          ),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(28 * scale),
-            gradient: const LinearGradient(
-              colors: [Color(0xFF12324A), Color(0xFF0B1C2C)],
-            ),
-            border: Border.all(color: const Color(0xFF3DDCFF), width: 2 * scale),
-            boxShadow: [
-              BoxShadow(
-                color: const Color(0x663DDCFF),
-                blurRadius: 22 * scale,
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.play_circle_fill_rounded,
-                  color: const Color(0xFF3DDCFF), size: 34 * scale),
-              SizedBox(width: 12 * scale),
-              Text(
-                'Try Interactive Demo',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 28 * scale,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.3,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}

@@ -68,12 +68,14 @@ class HudRenderer extends StatelessWidget {
   final UIState uiState;
   final double scale;
   final bool nightStealth;
+  final bool hideJetlinkPill;
 
   const HudRenderer({
     super.key,
     required this.uiState,
     required this.scale,
     this.nightStealth = false,
+    this.hideJetlinkPill = false,
   });
 
   @override
@@ -84,7 +86,7 @@ class HudRenderer extends StatelessWidget {
         if (!nightStealth && uiState.isCruiseAvailable) _setSpeedBox(),
         _currentSpeed(),
         ..._navGuidedCues(),
-        if (!nightStealth && formatJetlinkStatusPill(uiState.jetlink) != null)
+        if (!nightStealth && !hideJetlinkPill && formatJetlinkStatusPill(uiState.jetlink) != null)
           _jetlinkPill(),
       ],
     );

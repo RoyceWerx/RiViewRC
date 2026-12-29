@@ -265,7 +265,7 @@ void main() {
       await tester.pump();
 
       expect(find.byKey(const Key('telemetry-strip')), findsOneWidget);
-      expect(find.text('Springbock · USB 3'), findsOneWidget);
+      expect(find.textContaining('Springbock · USB 3'), findsOneWidget);
       expect(find.byKey(const Key('telemetry-steer-text')), findsOneWidget);
       expect(find.byKey(const Key('telemetry-latg-text')), findsOneWidget);
 
@@ -273,7 +273,7 @@ void main() {
       await tester.tap(find.byKey(const Key('jetlink-toggle')));
       await tester.pump();
 
-      expect(find.text('Chronos · Fallback'), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const Key('telemetry-strip')), matching: find.textContaining('Chronos')), findsOneWidget);
       expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
 
       final strip = tester.widget<Container>(
@@ -494,5 +494,62 @@ void main() {
         picture.dispose();
       }
     });
+  });
+
+  testWidgets('ConnectStandbyOverlay shows Red Canyon hero and toggles Diagnostics drawer',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final state = UIState()
+      ..isConnected = false
+      ..connectionLog.addAll(['WiFi connected, searching...', 'found comma-da79b770 at 192.168.50.13']);
+
+    var demoTapped = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AugmentedRoadView(
+          uiState: state,
+          onDemoPressed: () => demoTapped = true,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const Key('connect-standby-overlay')), findsOneWidget);
+    expect(find.text('2022 R1S · RED CANYON'), findsOneWidget);
+    expect(find.text('Wi-Fi'), findsOneWidget);
+    expect(find.text('comma four'), findsOneWidget);
+    expect(find.byKey(const Key('connect-diagnostics-panel')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('toggle-connect-diagnostics')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('connect-diagnostics-panel')), findsOneWidget);
+    expect(find.textContaining('found comma-da79b770'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('try-interactive-demo')));
+    await tester.pump();
+    expect(demoTapped, isTrue);
+  });
+
+  testWidgets('Compact blinker-confirm pill stays bounded and does not span full screen width',
+      (tester) async {
+    tester.view.physicalSize = const Size(1920, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      const MaterialApp(home: DemoModeScreen()),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Blinker-Confirm'));
+    await tester.pump();
+
+    final pillFinder = find.byKey(const Key('blinker-confirm-pill'));
+    expect(pillFinder, findsOneWidget);
+    final pillWidth = tester.getSize(pillFinder).width;
+    expect(pillWidth, lessThan(800));
   });
 }

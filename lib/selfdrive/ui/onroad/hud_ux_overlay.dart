@@ -9,6 +9,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/onroad/flagged_moments.dart';
+import 'package:opview/selfdrive/ui/nav_guided.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
@@ -66,9 +67,11 @@ class _HudUxOverlayState extends State<HudUxOverlay> {
         return SafeArea(
           child: Stack(
             children: [
-              // Top-right compact mode controls (below HudRenderer's Jetlink pill)
-              Positioned(
-                top: 104,
+              // Top-right unified mode controls (glides up when Telemetry Strip replaces top Jetlink pill)
+              AnimatedPositioned(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                top: ux.telemetryStripOpen ? 46 : 104,
                 right: 18,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
@@ -284,9 +287,10 @@ class _JetlinkTelemetryStrip extends StatelessWidget {
         ? const Color(0xE83D2806)
         : const Color(0xD80A111D);
 
-    final runnerLabel = isChronosFallback
-        ? '${jl.modelName.isNotEmpty ? jl.modelName : "Chronos"} · Fallback'
-        : '${jl.modelName.isNotEmpty ? jl.modelName : "Springbock"} · USB 3';
+    final runnerLabel = formatJetlinkStatusPill(jl) ??
+        (isChronosFallback
+            ? '${jl.modelName.isNotEmpty ? jl.modelName : "Chronos"} · Fallback'
+            : '${jl.modelName.isNotEmpty ? jl.modelName : "Springbock"} · USB 3');
     final latencyText =
         jl.frameTimeMs > 0 ? '${jl.frameTimeMs.round()} ms' : '-- ms';
     final steer = uiState.steeringAngleDeg;

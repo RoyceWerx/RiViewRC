@@ -24,10 +24,6 @@ const _alertHeightSmall = 271.0;
 const _alertHeightMid = 420.0;
 
 // blinker-confirm banner (1080p reference) — sits under the speed header
-const _blinkerTop = 340.0;
-const _blinkerHeight = 88.0;
-const _blinkerFont = 36.0;
-const _blinkerFill = Color(0xE01A3A5C);
 const _blinkerBorder = Color(0xFF4FA3FF);
 
 // alert size enum values from cereal
@@ -73,7 +69,7 @@ class AlertRenderer extends StatelessWidget {
     );
   }
 
-  /// FSD-style blinker-confirm: "Signal ← to take turn · 120 m"
+  /// Compact floating Tesla-FSD blinker-confirm pill so the horizon & intersection stay unobstructed.
   Widget _blinkerConfirmBanner() {
     final text = formatNavGuidedBlinkerConfirmCue(
       uiState.navGuided,
@@ -84,26 +80,50 @@ class AlertRenderer extends StatelessWidget {
     return Positioned(
       left: m,
       right: m,
-      top: _blinkerTop * scale,
-      height: _blinkerHeight * scale,
-      child: Container(
-        decoration: BoxDecoration(
-          color: _blinkerFill,
-          borderRadius: BorderRadius.circular(20 * scale),
-          border: Border.all(color: _blinkerBorder, width: 2.5 * scale),
-        ),
-        padding: EdgeInsets.symmetric(horizontal: 28 * scale),
-        alignment: Alignment.center,
-        child: Text(
-          text,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: _blinkerFont * scale,
-            fontWeight: FontWeight.w600,
-            height: 1.1,
+      top: 292 * scale,
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: Container(
+          key: const Key('blinker-confirm-pill'),
+          constraints: BoxConstraints(maxWidth: 640 * scale),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xE8163A5F), Color(0xE80C223B)],
+            ),
+            borderRadius: BorderRadius.circular(24 * scale),
+            border: Border.all(color: _blinkerBorder, width: 2.0 * scale),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0x554FA3FF),
+                blurRadius: 20 * scale,
+                offset: Offset(0, 6 * scale),
+              ),
+              BoxShadow(
+                color: const Color(0x88000000),
+                blurRadius: 14 * scale,
+                offset: Offset(0, 4 * scale),
+              ),
+            ],
+          ),
+          padding: EdgeInsets.symmetric(
+            horizontal: 30 * scale,
+            vertical: 14 * scale,
+          ),
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 30 * scale,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              letterSpacing: 0.2,
+              height: 1.1,
+            ),
           ),
         ),
       ),
