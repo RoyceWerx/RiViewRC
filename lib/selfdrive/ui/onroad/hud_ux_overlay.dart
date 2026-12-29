@@ -68,7 +68,7 @@ class _HudUxOverlayState extends State<HudUxOverlay> {
             children: [
               // Top-right compact mode controls (below HudRenderer's Jetlink pill)
               Positioned(
-                top: 66,
+                top: 104,
                 right: 18,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
