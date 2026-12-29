@@ -80,6 +80,8 @@ class CerealAdapter implements TelemetryAdapter {
         state.applyModelV2(data);
         return true; // modelV2 triggers render
       case 'liveCalibration':
+      // openpilotRC renamed liveCalibration -> extrinsicsCalibration (same fields)
+      case 'extrinsicsCalibration':
         state.applyLiveCalibration(data);
         return false;
       case 'radarState':

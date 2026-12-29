@@ -6,17 +6,40 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:opview/data/models.dart';
 
-// everything the stock UI subscribes to
+// Real cereal services on RoyceWerx/openpilotRC dev (openpilot/cereal/services.py).
+// openpilotRC renamed liveCalibration -> extrinsicsCalibration and
+// roadCameraState -> narrowRoadCameraState; webrtcd passes this list straight to
+// messaging.SubMaster, so any unknown name raises KeyError and POST /stream
+// returns HTTP 500.
+//
+// Do NOT add the synthetic opview_slim messages (jetlink, opviewParams,
+// rivianState, powerSplit) or navGuided here: they are not cereal services.
+// CerealOutgoingMessageProxy sends the synthetic ones automatically when the
+// comma has OpviewEnabled, and nav-guided telemetry rides inside
+// longitudinalPlanSP.navGuided.
 const bridgeServicesOut = [
   'carState',
   'selfdriveState',
   'controlsState',
   'modelV2',
-  'liveCalibration',
+  'extrinsicsCalibration',
   'radarState',
   'longitudinalPlan',
+  'longitudinalPlanSP',
+  'liveMapDataSP',
   'deviceState',
-  'roadCameraState',
+  'narrowRoadCameraState',
+  'carControl',
+  'carOutput',
+  'selfdriveStateSP',
+  'onroadEvents',
+  'driverMonitoringState',
+  'carControlSP',
+  'vehicleParameters',
+  'gpsLocationExternal',
+  'gpsLocation',
+  'navInstruction',
+  'navRoute',
 ];
 
 /// exchange SDP with webrtcd, returns answer SDP
