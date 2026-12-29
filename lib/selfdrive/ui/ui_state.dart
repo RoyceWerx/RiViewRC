@@ -5,6 +5,7 @@
 // data-driven refresh: notifyListeners on modelV2 arrival.
 
 import 'package:flutter/foundation.dart';
+import 'package:opview/selfdrive/ui/nav_guided.dart';
 
 // -- constants --
 
@@ -83,6 +84,11 @@ class UIState extends ChangeNotifier {
 
   // active camera: 'road' or 'wideRoad' (switches on experimental mode)
   String streamType = 'road';
+
+  // nav-guided + jetlink (optional opview_slim objects from openpilotRC)
+  // defaults keep stock EVPilot / upstream streams visually identical
+  final NavGuidedState navGuided = NavGuidedState();
+  final JetlinkState jetlink = JetlinkState();
 
   // connection state — drives "Connecting..." overlay + screen wake lock
   bool isConnected = false;
@@ -191,6 +197,34 @@ class UIState extends ChangeNotifier {
 
   void applyLongitudinalPlan(Map<String, dynamic> data) {
     allowThrottle = data['allowThrottle'] as bool? ?? true;
+    // no notify — picked up on next modelV2
+  }
+
+  /// sunnypilot longitudinalPlanSP — may carry nested `navGuided` for RiView.
+  void applyLongitudinalPlanSP(Map<String, dynamic> data) {
+    final raw = data['navGuided'];
+    if (raw is Map<String, dynamic>) {
+      applyNavGuidedMap(navGuided, raw);
+    } else if (raw is Map) {
+      applyNavGuidedMap(navGuided, Map<String, dynamic>.from(raw));
+    } else if (!data.containsKey('navGuided')) {
+      // message without navGuided key — leave prior state (partial SP updates)
+    } else {
+      // explicit null / wrong type → clear
+      applyNavGuidedMap(navGuided, null);
+    }
+    // no notify — picked up on next modelV2
+  }
+
+  /// Standalone `{type: "navGuided", data: {...}}` (or nested map).
+  void applyNavGuided(Map<String, dynamic>? data) {
+    applyNavGuidedMap(navGuided, data);
+    // no notify — picked up on next modelV2
+  }
+
+  /// Optional Jetlink / Springbock status from opview_slim.
+  void applyJetlink(Map<String, dynamic>? data) {
+    applyJetlinkMap(jetlink, data);
     // no notify — picked up on next modelV2
   }
 

@@ -29,6 +29,13 @@ const noThrottleColors = [
   Color.fromARGB(0, 242, 242, 242),
 ];
 
+// nav-guided turn-intent path tint (Tesla FSD-inspired blue hierarchy)
+const navIntentColors = [
+  Color.fromARGB(130, 47, 160, 255),
+  Color.fromARGB(100, 80, 190, 255),
+  Color.fromARGB(0, 80, 190, 255),
+];
+
 // lead indicator colors (model_renderer.py:308-309)
 const _leadGlowColor = Color.fromARGB(255, 218, 202, 37);
 const _leadChevronBase = Color.fromARGB(255, 201, 34, 49);
@@ -134,6 +141,12 @@ class ModelRendererPainter extends CustomPainter {
   /// draw path: gradient from bottom to top
   void _drawPath(Canvas canvas, List<Offset> pathPoly) {
     if (pathPoly.isEmpty) return;
+
+    // turn / exit intent: subtle blue tint over the planned path
+    if (state.navGuided.showPathHighlight) {
+      _drawGradientPolygon(canvas, pathPoly, navIntentColors, [0.0, 0.45, 1.0]);
+      return;
+    }
 
     if (state.experimentalMode) {
       _drawExperimentalPath(canvas, pathPoly);

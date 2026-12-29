@@ -1,10 +1,12 @@
-// alert renderer — severity banners
+// alert renderer — severity banners + nav-guided blinker-confirm prompt
 // ported from openpilot selfdrive/ui/onroad/alert_renderer.py
 //
 // three sizes: small (single line), mid (title + subtitle), full (big text).
 // three severities: normal (dark), userPrompt (orange), critical (red).
+// nav blinker-confirm is a separate upper banner so it never fights stock alerts.
 
 import 'package:flutter/material.dart';
+import 'package:opview/selfdrive/ui/nav_guided.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 // -- constants (alert_renderer.py:16-28) --
@@ -20,6 +22,13 @@ const _alertFontBig = 88.0;
 
 const _alertHeightSmall = 271.0;
 const _alertHeightMid = 420.0;
+
+// blinker-confirm banner (1080p reference) — sits under the speed header
+const _blinkerTop = 340.0;
+const _blinkerHeight = 88.0;
+const _blinkerFont = 36.0;
+const _blinkerFill = Color(0xE01A3A5C);
+const _blinkerBorder = Color(0xFF4FA3FF);
 
 // alert size enum values from cereal
 const _sizeNone = 0;
@@ -47,8 +56,61 @@ class AlertRenderer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (uiState.alertSize == _sizeNone) return const SizedBox.shrink();
+    final showBlinker = navGuidedHudMode(uiState.navGuided) == NavGuidedHudMode.blinkerConfirm;
+    // full-screen stock alerts own the surface — suppress the nav banner
+    final stockFull = uiState.alertSize == _sizeFull;
 
+    if (uiState.alertSize == _sizeNone && !showBlinker) {
+      return const SizedBox.shrink();
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (showBlinker && !stockFull) _blinkerConfirmBanner(),
+        if (uiState.alertSize != _sizeNone) _stockAlert(),
+      ],
+    );
+  }
+
+  /// FSD-style blinker-confirm: "Signal ← to take turn · 120 m"
+  Widget _blinkerConfirmBanner() {
+    final text = formatNavGuidedBlinkerConfirmCue(
+      uiState.navGuided,
+      isMetric: uiState.isMetric,
+    );
+    final m = _alertMargin * scale;
+
+    return Positioned(
+      left: m,
+      right: m,
+      top: _blinkerTop * scale,
+      height: _blinkerHeight * scale,
+      child: Container(
+        decoration: BoxDecoration(
+          color: _blinkerFill,
+          borderRadius: BorderRadius.circular(20 * scale),
+          border: Border.all(color: _blinkerBorder, width: 2.5 * scale),
+        ),
+        padding: EdgeInsets.symmetric(horizontal: 28 * scale),
+        alignment: Alignment.center,
+        child: Text(
+          text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: _blinkerFont * scale,
+            fontWeight: FontWeight.w600,
+            height: 1.1,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _stockAlert() {
     final bgColor = _alertColors[uiState.alertStatus] ?? _alertColors[_statusNormal]!;
     final size = uiState.alertSize;
 
