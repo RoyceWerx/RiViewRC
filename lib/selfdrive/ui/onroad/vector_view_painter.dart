@@ -23,6 +23,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/selfdrive/ui/onroad/vehicle_sprites.dart';
 
 /// Red Canyon (2022 Rivian R1S Gen 1 metallic burnt-orange-red) palette.
 class RedCanyonPalette {
@@ -140,6 +141,10 @@ class FsdVectorViewPainter extends CustomPainter {
   final double animPhase; // 0..1 continuous animation loop
   final bool nightStealth;
   final double bottomClearance;
+
+  /// Optional photorealistic sprite atlas. When null or not yet decoded the
+  /// painter draws the procedural vector vehicles (headless tests stay sync).
+  final VehicleSpriteAtlas? sprites;
   final int _version;
 
   FsdVectorViewPainter({
@@ -147,7 +152,10 @@ class FsdVectorViewPainter extends CustomPainter {
     required this.animPhase,
     this.nightStealth = false,
     this.bottomClearance = 0.0,
+    this.sprites,
   }) : _version = state.version;
+
+  bool get _spritesReady => sprites?.isReady ?? false;
 
   /// Compute dock-cleared ground Y for the ego R1S rear bumper.
   double computeEgoGroundY(Size size) {
@@ -249,6 +257,22 @@ class FsdVectorViewPainter extends CustomPainter {
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 26),
     );
 
+    // Subtle distant twilight ridge silhouette grounding the vanishing point
+    final ridge = Path()..moveTo(0, hy);
+    final w = size.width;
+    ridge
+      ..quadraticBezierTo(w * 0.12, hy - 14, w * 0.25, hy - 5)
+      ..quadraticBezierTo(w * 0.37, hy - 11, w * 0.50, hy - 2)
+      ..quadraticBezierTo(w * 0.64, hy - 12, w * 0.78, hy - 6)
+      ..quadraticBezierTo(w * 0.90, hy - 15, w, hy - 3)
+      ..lineTo(w, hy + 2)
+      ..lineTo(0, hy + 2)
+      ..close();
+    canvas.drawPath(
+      ridge,
+      Paint()..color = const Color(0x1819314A),
+    );
+
     // Crisp horizon seam hairline
     canvas.drawLine(
       Offset(0, hy),
@@ -259,7 +283,7 @@ class FsdVectorViewPainter extends CustomPainter {
           Offset(size.width, hy),
           const [
             Color(0x003DDCFF),
-            Color(0x385EA8E5),
+            Color(0x4268B6EE),
             Color(0x003DDCFF),
           ],
           const [0.0, 0.5, 1.0],
@@ -352,23 +376,71 @@ class FsdVectorViewPainter extends CustomPainter {
         ),
     );
 
-    // Subtle speed-linked scrolling transverse perspective grid / asphalt motion cues
-    final speedFactor = (state.vEgo / 18.0).clamp(0.25, 2.2);
-    const bandSpacing = 12.0;
-    final scroll = (animPhase * bandSpacing * 3.0 * speedFactor) % bandSpacing;
-    for (double z = 2.0 + (bandSpacing - scroll); z < 84.0; z += bandSpacing) {
-      final leftX = _sampleRoadEdge(0, z, -5.8);
-      final rightX = _sampleRoadEdge(1, z, 5.8);
-      final pL = cam.project(leftX, 0.01, z);
-      final pR = cam.project(rightX, 0.01, z);
-      final alpha = (0.09 * cam.depthAlpha(z)).clamp(0.0, 0.12);
-      canvas.drawLine(
-        pL,
-        pR,
+    // Soft feathered longitudinal sheen bands on the adjacent travel lanes
+    for (final laneOff in [-3.7, 3.7]) {
+      final band = Path();
+      for (int i = 0; i <= steps; i++) {
+        final z = zMin + (zMax - zMin) * (i / steps);
+        final cx = _samplePathX(max(0.0, z)) + laneOff;
+        final p = cam.project(cx - 1.35, 0.004, z);
+        if (i == 0) {
+          band.moveTo(p.dx, p.dy);
+        } else {
+          band.lineTo(p.dx, p.dy);
+        }
+      }
+      for (int i = steps; i >= 0; i--) {
+        final z = zMin + (zMax - zMin) * (i / steps);
+        final cx = _samplePathX(max(0.0, z)) + laneOff;
+        band.lineTo(cam.project(cx + 1.35, 0.004, z).dx,
+            cam.project(cx + 1.35, 0.004, z).dy);
+      }
+      band.close();
+      canvas.drawPath(
+        band,
         Paint()
-          ..color = const Color(0xFF7CA4D6).withValues(alpha: alpha)
-          ..strokeWidth = 1.0,
+          ..shader = ui.Gradient.linear(
+            Offset(size.width * 0.5, cam.horizonY),
+            Offset(size.width * 0.5, size.height),
+            const [Color(0x001A2940), Color(0x1A22344E), Color(0x10202F46)],
+            const [0.0, 0.55, 1.0],
+          )
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
       );
+    }
+
+    // Subtle speed-scrolling longitudinal asphalt micro-streaks (tire-wear /
+    // aggregate texture flowing toward the camera; no stark transverse lines).
+    final speedFactor = (state.vEgo / 18.0).clamp(0.25, 2.2);
+    const streakLen = 3.2;
+    const streakGap = 5.6;
+    final period = streakLen + streakGap;
+    final scroll = (animPhase * period * 4.0 * speedFactor) % period;
+    const streakOffsets = [-5.1, -4.3, -2.6, -1.1, 0.9, 2.4, 4.1, 5.0];
+    for (int k = 0; k < streakOffsets.length; k++) {
+      final phaseOff = (k * 2.37) % period;
+      for (double z = -3.0 + ((scroll + phaseOff) % period) - period;
+          z < 78.0;
+          z += period) {
+        final zA = max(-3.5, z);
+        final zB = z + streakLen;
+        if (zB <= zA) continue;
+        final cx = _samplePathX(max(0.0, z)) * 0.8 + streakOffsets[k];
+        final pA = cam.project(cx, 0.008, zA);
+        final pB = cam.project(cx + 0.03, 0.008, zB);
+        final fade = cam.depthAlpha(max(0.0, zB));
+        final near = ((zB + 3.0) / 30.0).clamp(0.0, 1.0);
+        final alpha = (0.075 * fade * (1.0 - near * 0.55)).clamp(0.0, 0.08);
+        if (alpha < 0.006) continue;
+        canvas.drawLine(
+          pA,
+          pB,
+          Paint()
+            ..color = const Color(0xFF8FB2DC).withValues(alpha: alpha)
+            ..strokeWidth = max(0.8, cam.scaleAt(max(0.0, zA)) * 0.035)
+            ..strokeCap = StrokeCap.round,
+        );
+      }
     }
   }
 
@@ -721,12 +793,17 @@ class FsdVectorViewPainter extends CustomPainter {
 
       final isInner = idx == 1 || idx == 2;
       final isSolid = !isInner; // outer boundaries solid, ego lane markers dashed
+      final bsmAlertSide =
+          (idx == 1 && state.leftBlindspot) || (idx == 2 && state.rightBlindspot);
+      final bsmPulse = 0.70 + 0.30 * sin(animPhase * pi * 6.0);
       final baseAlpha = (0.20 + prob * 0.76) * (nightStealth ? 0.70 : 1.0);
-      final lineColor = isInner
-          ? (prob > 0.75
-              ? const Color(0xFFEAF6FF).withValues(alpha: baseAlpha)
-              : const Color(0xFFA8C6E4).withValues(alpha: baseAlpha))
-          : const Color(0xFF7B9AB8).withValues(alpha: baseAlpha * 0.78);
+      final lineColor = bsmAlertSide
+          ? const Color(0xFFFF6E40).withValues(alpha: (0.85 * bsmPulse).clamp(0.4, 1.0))
+          : isInner
+              ? (prob > 0.75
+                  ? const Color(0xFFEAF6FF).withValues(alpha: baseAlpha)
+                  : const Color(0xFFA8C6E4).withValues(alpha: baseAlpha))
+              : const Color(0xFF7B9AB8).withValues(alpha: baseAlpha * 0.78);
 
       if (isSolid) {
         final path = Path();
@@ -779,13 +856,18 @@ class FsdVectorViewPainter extends CustomPainter {
             ..lineTo(p3.dx, p3.dy)
             ..close();
 
-          if (!nightStealth && prob > 0.65 && za < 48.0) {
+          if (!nightStealth && (bsmAlertSide || (prob > 0.65 && za < 48.0))) {
             canvas.drawPath(
               quad,
               Paint()
-                ..color = const Color(0xFF3DDCFF)
-                    .withValues(alpha: 0.22 * prob * depthA)
-                ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+                ..color = (bsmAlertSide
+                        ? const Color(0xFFFF4D2E)
+                        : const Color(0xFF3DDCFF))
+                    .withValues(
+                        alpha: (bsmAlertSide ? 0.45 * bsmPulse : 0.22 * prob) *
+                            depthA)
+                ..maskFilter =
+                    MaskFilter.blur(BlurStyle.normal, bsmAlertSide ? 8 : 5),
             );
           }
           canvas.drawPath(
@@ -819,23 +901,23 @@ class FsdVectorViewPainter extends CustomPainter {
     final Color railColor;
 
     if (isConfirmOrPre) {
-      auraColor = const Color(0x553DDCFF);
-      coreNear = const Color(0xCC22D3EE);
-      coreMid = const Color(0x9938BDF8);
+      auraColor = const Color(0x5A3DDCFF);
+      coreNear = const Color(0xD422D3EE);
+      coreMid = const Color(0xA438BDF8);
       coreFar = const Color(0x000EA5E9);
-      railColor = const Color(0xE886F2FF);
+      railColor = const Color(0xF08EF4FF);
     } else if (isSlowdown) {
-      auraColor = const Color(0x522F80ED);
-      coreNear = const Color(0xCC2F80ED);
-      coreMid = const Color(0x963DDCFF);
+      auraColor = const Color(0x562F80ED);
+      coreNear = const Color(0xD02F80ED);
+      coreMid = const Color(0x9E3DDCFF);
       coreFar = const Color(0x001D4ED8);
-      railColor = const Color(0xE674D9FF);
+      railColor = const Color(0xEA7BDFFF);
     } else if (state.status == UIStatus.engaged) {
-      auraColor = const Color(0x482E8BFF);
-      coreNear = const Color(0xC22E8BFF);
-      coreMid = const Color(0x8838BDF8);
+      auraColor = const Color(0x4C2E8BFF);
+      coreNear = const Color(0xCA2E8BFF);
+      coreMid = const Color(0x9038BDF8);
       coreFar = const Color(0x001D4ED8);
-      railColor = const Color(0xD86CD4FF);
+      railColor = const Color(0xE074DAFF);
     } else {
       auraColor = const Color(0x2A7088A0);
       coreNear = const Color(0x708CA3B8);
@@ -844,18 +926,18 @@ class FsdVectorViewPainter extends CustomPainter {
       railColor = const Color(0x90A8BDD2);
     }
 
-    const ribbonHalfW = 0.92;
-    const auraHalfW = 1.55;
+    const ribbonHalfW = 0.94;
+    const auraHalfW = 1.62;
     final leftCore = <Offset>[];
     final rightCore = <Offset>[];
     final leftAura = <Offset>[];
     final rightAura = <Offset>[];
+    final centerSpine = <Offset>[];
 
     for (int i = 0; i < n; i++) {
       final z = xs[i];
       if (z < 3.6 || z > 88.0) continue;
       final cx = ys[i];
-      // Taper gently toward horizon
       final taper = (1.0 - (z / 135.0)).clamp(0.55, 1.0);
       final hw = ribbonHalfW * taper;
       final ahw = auraHalfW * taper;
@@ -863,75 +945,148 @@ class FsdVectorViewPainter extends CustomPainter {
       rightCore.add(cam.project(cx + hw, 0.03, z));
       leftAura.add(cam.project(cx - ahw, 0.02, z));
       rightAura.add(cam.project(cx + ahw, 0.02, z));
+      centerSpine.add(cam.project(cx, 0.04, z));
     }
 
     if (leftCore.length < 2) return;
 
     // Layer 1: Wide soft volumetric floor aura
     if (!nightStealth) {
-      final auraPath = Path()..moveTo(leftAura.first.dx, leftAura.first.dy);
-      for (final p in leftAura.skip(1)) {
-        auraPath.lineTo(p.dx, p.dy);
-      }
-      for (final p in rightAura.reversed) {
-        auraPath.lineTo(p.dx, p.dy);
-      }
-      auraPath.close();
+      final auraPath = _smoothClosedBand(leftAura, rightAura);
       canvas.drawPath(
         auraPath,
         Paint()
           ..color = auraColor
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 18),
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 20),
       );
     }
 
-    // Layer 2: Translucent volumetric gradient core
-    final corePath = Path()..moveTo(leftCore.first.dx, leftCore.first.dy);
-    for (final p in leftCore.skip(1)) {
-      corePath.lineTo(p.dx, p.dy);
-    }
-    for (final p in rightCore.reversed) {
-      corePath.lineTo(p.dx, p.dy);
-    }
-    corePath.close();
-
+    // Layer 2: Translucent volumetric gradient core with animated forward energy wave
+    final corePath = _smoothClosedBand(leftCore, rightCore);
     final nearY = leftCore.first.dy;
     final farY = leftCore.last.dy;
+    final speedFactor = (state.vEgo / 16.0).clamp(0.35, 2.0);
+    final waveStop = ((animPhase * 1.5 * speedFactor) % 1.0).clamp(0.08, 0.88);
+    final waveColor = Color.lerp(coreNear, const Color(0xD8A8F5FF), 0.36)!;
+
     canvas.drawPath(
       corePath,
       Paint()
         ..shader = ui.Gradient.linear(
           Offset(size.width * 0.5, nearY),
           Offset(size.width * 0.5, farY),
-          [coreNear, coreMid, coreFar],
-          const [0.0, 0.55, 1.0],
+          [coreNear, waveColor, coreMid, coreFar],
+          [0.0, waveStop * 0.72, max(waveStop * 0.72 + 0.08, 0.58), 1.0],
         ),
     );
 
-    // Layer 3: Crisp luminous edge rails
-    final leftRail = Path()..moveTo(leftCore.first.dx, leftCore.first.dy);
-    final rightRail = Path()..moveTo(rightCore.first.dx, rightCore.first.dy);
-    for (final p in leftCore.skip(1)) {
-      leftRail.lineTo(p.dx, p.dy);
+    // Layer 2B: Subtle luminous center spine
+    if (!nightStealth && centerSpine.length >= 2) {
+      canvas.drawPath(
+        _smoothPolyline(centerSpine),
+        Paint()
+          ..shader = ui.Gradient.linear(
+            Offset(size.width * 0.5, nearY),
+            Offset(size.width * 0.5, farY),
+            [
+              const Color(0x55B8F4FF),
+              const Color(0x2838BDF8),
+              Colors.transparent,
+            ],
+            const [0.0, 0.55, 1.0],
+          )
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.2
+          ..strokeCap = StrokeCap.round
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4),
+      );
     }
-    for (final p in rightCore.skip(1)) {
-      rightRail.lineTo(p.dx, p.dy);
-    }
+
+    // Layer 3: Crisp luminous edge rails (smooth spline)
+    final leftRail = _smoothPolyline(leftCore);
+    final rightRail = _smoothPolyline(rightCore);
     final railPaint = Paint()
       ..shader = ui.Gradient.linear(
         Offset(size.width * 0.5, nearY),
         Offset(size.width * 0.5, farY),
-        [railColor, railColor.withValues(alpha: 0.45), Colors.transparent],
+        [railColor, railColor.withValues(alpha: 0.48), Colors.transparent],
         const [0.0, 0.65, 1.0],
       )
       ..style = PaintingStyle.stroke
-      ..strokeWidth = nightStealth ? 2.0 : 2.6
+      ..strokeWidth = nightStealth ? 2.0 : 2.8
       ..strokeCap = StrokeCap.round;
     canvas.drawPath(leftRail, railPaint);
     canvas.drawPath(rightRail, railPaint);
 
-    // Layer 4: Animated 3D-foreshortened flowing chevrons along the ribbon
-    final speedFactor = (state.vEgo / 16.0).clamp(0.35, 2.0);
+    // Layer 3B: Pre-turn/exit slowdown lateral decel ribs along ribbon edges
+    if (isSlowdown && !nightStealth) {
+      final decelPulse = 0.55 + 0.45 * sin(animPhase * pi * 4.0);
+      for (int r = 0; r < 4; r++) {
+        final z = 14.0 + r * 11.0;
+        final cx = _samplePathX(z);
+        final taper = (1.0 - (z / 135.0)).clamp(0.55, 1.0);
+        final hw = ribbonHalfW * taper;
+        final tick = 0.34 * taper;
+        final depthA = cam.depthAlpha(z) * decelPulse;
+        final tickPaint = Paint()
+          ..color = const Color(0xFFFFB74D).withValues(alpha: 0.52 * depthA)
+          ..strokeWidth = max(1.6, cam.scaleAt(z) * 0.05)
+          ..strokeCap = StrokeCap.round;
+        canvas.drawLine(
+          cam.project(cx - hw - tick, 0.04, z),
+          cam.project(cx - hw, 0.04, z),
+          tickPaint,
+        );
+        canvas.drawLine(
+          cam.project(cx + hw, 0.04, z),
+          cam.project(cx + hw + tick, 0.04, z),
+          tickPaint,
+        );
+      }
+    }
+
+    // Layer 3C: Directional intent preview arc when signaling or awaiting blinker-confirm
+    final dirSign = (state.leftBlinker ||
+            (isConfirmOrPre && ng.maneuverDirection == NavManeuverDirection.left))
+        ? -1.0
+        : (state.rightBlinker ||
+                (isConfirmOrPre &&
+                    ng.maneuverDirection == NavManeuverDirection.right))
+            ? 1.0
+            : 0.0;
+    if (dirSign != 0.0) {
+      final arcPulse = 0.55 + 0.45 * sin(animPhase * pi * 6.0);
+      final arcPts = <Offset>[];
+      for (int i = 0; i <= 8; i++) {
+        final t = i / 8.0;
+        final z = 12.0 + t * 24.0;
+        final cx = _samplePathX(z) + dirSign * (0.85 + pow(t, 1.55) * 2.8);
+        arcPts.add(cam.project(cx, 0.05, z));
+      }
+      final arcPath = _smoothPolyline(arcPts);
+      if (!nightStealth) {
+        canvas.drawPath(
+          arcPath,
+          Paint()
+            ..color = const Color(0xFF3DDCFF).withValues(alpha: 0.36 * arcPulse)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 7.0
+            ..strokeCap = StrokeCap.round
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7),
+        );
+      }
+      canvas.drawPath(
+        arcPath,
+        Paint()
+          ..color = const Color(0xFFA8F6FF).withValues(
+              alpha: (nightStealth ? 0.48 : 0.82) * arcPulse)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.4
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    // Layer 4: Dual-pass animated 3D-foreshortened flowing chevrons along the ribbon
     const chevronCount = 6;
     for (int c = 0; c < chevronCount; c++) {
       final phase = (animPhase * 2.0 * speedFactor + c / chevronCount) % 1.0;
@@ -951,12 +1106,25 @@ class FsdVectorViewPainter extends CustomPainter {
         ..moveTo(pL.dx, pL.dy)
         ..lineTo(pM.dx, pM.dy)
         ..lineTo(pR.dx, pR.dy);
+      final baseW = max(1.5, cam.scaleAt(zTip) * 0.046);
+      if (!nightStealth) {
+        canvas.drawPath(
+          chev,
+          Paint()
+            ..color = const Color(0xFF3DDCFF).withValues(alpha: 0.42 * fade)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = baseW * 2.6
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+        );
+      }
       canvas.drawPath(
         chev,
         Paint()
-          ..color = const Color(0xFFEAF8FF).withValues(alpha: 0.72 * fade)
+          ..color = const Color(0xFFEAF8FF).withValues(alpha: 0.78 * fade)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = max(1.5, cam.scaleAt(zTip) * 0.045)
+          ..strokeWidth = baseW
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round,
       );
@@ -1186,47 +1354,66 @@ class FsdVectorViewPainter extends CustomPainter {
     final z1 = v.z + len; // front bumper
     final xL = v.x - halfW;
     final xR = v.x + halfW;
+    final isSemi = v.archetype == _VehicleArchetype.semi;
+    final pxScale = cam.scaleAt(z0);
 
     // 1. Subtle forward headlight pool on asphalt
     if (!nightStealth && z1 < 85.0) {
-      final hlPath = _quadOnRoad(cam, xL - 0.5, xR + 0.5, z1, min(105.0, z1 + 10.0));
+      final hlPath = _quadOnRoad(cam, xL - 0.55, xR + 0.55, z1, min(105.0, z1 + 11.0));
       canvas.drawPath(
         hlPath,
         Paint()
-          ..color = const Color(0xFFFFF4DC).withValues(alpha: 0.11 * depthA)
+          ..color = const Color(0xFFFFF4DC).withValues(alpha: 0.12 * depthA)
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8),
       );
     }
 
-    // 2. Grounded AO contact shadow
+    // 1B. Subtle brake-light asphalt reflection bounce behind braking traffic
+    if (!nightStealth && v.braking && z0 < 65.0) {
+      final bounce = _quadOnRoad(cam, xL - 0.25, xR + 0.25, max(2.0, z0 - 2.6), z0);
+      canvas.drawPath(
+        bounce,
+        Paint()
+          ..color = const Color(0xFFFF2828).withValues(alpha: 0.24 * depthA)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9),
+      );
+    }
+
+    // 2. Grounded dual-layer AO contact shadow
     final shadowPath = _quadOnRoad(
       cam,
-      xL - 0.18,
-      xR + 0.18,
-      z0 - 0.25,
-      z1 + 0.20,
+      xL - 0.22,
+      xR + 0.22,
+      z0 - 0.28,
+      z1 + 0.22,
     );
     canvas.drawPath(
       shadowPath,
       Paint()
-        ..color = Colors.black.withValues(alpha: 0.62 * depthA)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+        ..color = Colors.black.withValues(alpha: 0.58 * depthA)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+    );
+    final shadowCore = _quadOnRoad(cam, xL - 0.04, xR + 0.04, z0 - 0.04, z1);
+    canvas.drawPath(
+      shadowCore,
+      Paint()..color = Colors.black.withValues(alpha: 0.72 * depthA),
     );
 
-    // 3. Rear tires
-    final tireW = v.archetype == _VehicleArchetype.semi ? 0.36 : 0.26;
+    // 2B. Photorealistic sprite path (falls through to procedural when absent)
+    if (_spritesReady && _drawTrafficSprite(canvas, cam, v, halfW, depthA)) {
+      _drawLeadLockArc(canvas, cam, v, halfW, depthA);
+      return;
+    }
+
+    // 3. Rear tires (dual-wheel axle look on semis)
+    final tireW = isSemi ? 0.42 : 0.26;
     for (final tx in [xL + tireW * 0.5, xR - tireW * 0.5]) {
       final pBL = cam.project(tx - tireW * 0.5, 0.0, z0 + 0.15);
       final pBR = cam.project(tx + tireW * 0.5, 0.0, z0 + 0.15);
-      final pTR = cam.project(tx + tireW * 0.5, 0.42, z0 + 0.15);
-      final pTL = cam.project(tx - tireW * 0.5, 0.42, z0 + 0.15);
+      final pTR = cam.project(tx + tireW * 0.5, isSemi ? 0.55 : 0.42, z0 + 0.15);
+      final pTL = cam.project(tx - tireW * 0.5, isSemi ? 0.55 : 0.42, z0 + 0.15);
       canvas.drawPath(
-        Path()
-          ..moveTo(pBL.dx, pBL.dy)
-          ..lineTo(pBR.dx, pBR.dy)
-          ..lineTo(pTR.dx, pTR.dy)
-          ..lineTo(pTL.dx, pTL.dy)
-          ..close(),
+        _roundedPoly([pBL, pBR, pTR, pTL], max(1.0, pxScale * 0.05)),
         Paint()..color = const Color(0xFF0A0D12).withValues(alpha: depthA),
       );
     }
@@ -1255,16 +1442,16 @@ class FsdVectorViewPainter extends CustomPainter {
             s0,
             [
               v.bodyMid.withValues(alpha: 0.92 * depthA),
-              v.bodyDark.withValues(alpha: 0.95 * depthA),
+              v.bodyDark.withValues(alpha: 0.96 * depthA),
             ],
           ),
       );
 
-      // Side greenhouse glass (upper cabin)
+      // Side greenhouse glass (upper cabin) or upper trailer flank
       final g0 = cam.project(sideX, beltY, z0 + rearSlopeZ);
-      final g1 = cam.project(sideX, beltY, z1 - 0.95);
-      final g2 = cam.project(roofSideX, roofY, z1 - 1.35);
-      final g3 = cam.project(roofSideX, roofY, z0 + rearSlopeZ + 0.35);
+      final g1 = cam.project(sideX, beltY, z1 - (isSemi ? 0.2 : 0.95));
+      final g2 = cam.project(roofSideX, roofY, z1 - (isSemi ? 0.2 : 1.35));
+      final g3 = cam.project(roofSideX, roofY, z0 + rearSlopeZ + (isSemi ? 0.0 : 0.35));
       canvas.drawPath(
         Path()
           ..moveTo(g0.dx, g0.dy)
@@ -1273,9 +1460,7 @@ class FsdVectorViewPainter extends CustomPainter {
           ..lineTo(g3.dx, g3.dy)
           ..close(),
         Paint()
-          ..color = (v.archetype == _VehicleArchetype.semi
-                  ? v.bodyDark
-                  : const Color(0xFF101B2B))
+          ..color = (isSemi ? v.bodyDark : const Color(0xFF101B2B))
               .withValues(alpha: 0.92 * depthA),
       );
     }
@@ -1283,37 +1468,42 @@ class FsdVectorViewPainter extends CustomPainter {
     // 5. Roof panel with subtle twilight sky sheen
     final r0 = cam.project(xL + roofInsetX, roofY, z0 + rearSlopeZ + 0.25);
     final r1 = cam.project(xR - roofInsetX, roofY, z0 + rearSlopeZ + 0.25);
-    final r2 = cam.project(xR - roofInsetX, roofY, z1 - 1.15);
-    final r3 = cam.project(xL + roofInsetX, roofY, z1 - 1.15);
+    final r2 = cam.project(xR - roofInsetX, roofY, z1 - (isSemi ? 0.25 : 1.15));
+    final r3 = cam.project(xL + roofInsetX, roofY, z1 - (isSemi ? 0.25 : 1.15));
+    final roofPoly = isSemi
+        ? (Path()
+          ..moveTo(r0.dx, r0.dy)
+          ..lineTo(r1.dx, r1.dy)
+          ..lineTo(r2.dx, r2.dy)
+          ..lineTo(r3.dx, r3.dy)
+          ..close())
+        : _roundedPoly([r0, r1, r2, r3], max(1.2, pxScale * 0.14));
     canvas.drawPath(
-      Path()
-        ..moveTo(r0.dx, r0.dy)
-        ..lineTo(r1.dx, r1.dy)
-        ..lineTo(r2.dx, r2.dy)
-        ..lineTo(r3.dx, r3.dy)
-        ..close(),
+      roofPoly,
       Paint()
         ..shader = ui.Gradient.linear(
           r0,
           r2,
           [
-            v.bodyLight.withValues(alpha: 0.88 * depthA),
-            v.bodyMid.withValues(alpha: 0.82 * depthA),
+            v.bodyLight.withValues(alpha: 0.90 * depthA),
+            v.bodyMid.withValues(alpha: 0.84 * depthA),
           ],
         ),
     );
 
-    // 6. Rear lower body fascia (shaded metallic)
+    // 6. Sculpted rear lower body fascia (rounded shoulders on passenger vehicles)
     final b0 = cam.project(xL, 0.26, z0);
     final b1 = cam.project(xR, 0.26, z0);
     final b2 = cam.project(xR, beltY, z0);
     final b3 = cam.project(xL, beltY, z0);
-    final rearBody = Path()
-      ..moveTo(b0.dx, b0.dy)
-      ..lineTo(b1.dx, b1.dy)
-      ..lineTo(b2.dx, b2.dy)
-      ..lineTo(b3.dx, b3.dy)
-      ..close();
+    final rearBody = isSemi
+        ? (Path()
+          ..moveTo(b0.dx, b0.dy)
+          ..lineTo(b1.dx, b1.dy)
+          ..lineTo(b2.dx, b2.dy)
+          ..lineTo(b3.dx, b3.dy)
+          ..close())
+        : _roundedPoly([b0, b1, b2, b3], max(1.5, pxScale * 0.16));
     canvas.drawPath(
       rearBody,
       Paint()
@@ -1321,7 +1511,7 @@ class FsdVectorViewPainter extends CustomPainter {
           b3,
           b0,
           [
-            v.bodyLight.withValues(alpha: 0.94 * depthA),
+            v.bodyLight.withValues(alpha: 0.95 * depthA),
             v.bodyMid.withValues(alpha: 0.96 * depthA),
             v.bodyDark.withValues(alpha: 0.98 * depthA),
           ],
@@ -1329,18 +1519,13 @@ class FsdVectorViewPainter extends CustomPainter {
         ),
     );
 
-    // 7. Rear greenhouse / tinted rear glass
-    if (v.archetype != _VehicleArchetype.semi) {
+    // 7. Rear greenhouse / tinted rear glass (or semi trailer doors + DOT bumper)
+    if (!isSemi) {
       final w0 = cam.project(xL + 0.08, beltY, z0 + rearSlopeZ * 0.15);
       final w1 = cam.project(xR - 0.08, beltY, z0 + rearSlopeZ * 0.15);
       final w2 = cam.project(xR - roofInsetX - 0.04, roofY - 0.04, z0 + rearSlopeZ + 0.22);
       final w3 = cam.project(xL + roofInsetX + 0.04, roofY - 0.04, z0 + rearSlopeZ + 0.22);
-      final glassPath = Path()
-        ..moveTo(w0.dx, w0.dy)
-        ..lineTo(w1.dx, w1.dy)
-        ..lineTo(w2.dx, w2.dy)
-        ..lineTo(w3.dx, w3.dy)
-        ..close();
+      final glassPath = _roundedPoly([w0, w1, w2, w3], max(1.2, pxScale * 0.11));
       canvas.drawPath(
         glassPath,
         Paint()
@@ -1348,13 +1533,26 @@ class FsdVectorViewPainter extends CustomPainter {
             w3,
             w0,
             [
-              const Color(0xFF1F344D).withValues(alpha: 0.92 * depthA),
+              const Color(0xFF233B57).withValues(alpha: 0.92 * depthA),
               const Color(0xFF0A111C).withValues(alpha: 0.96 * depthA),
             ],
           ),
       );
+      // Subtle diagonal sky-reflection highlight on traffic rear glass
+      if (!nightStealth && pxScale > 6.0) {
+        final sA = Offset.lerp(w3, w0, 0.35)!;
+        final sB = Offset.lerp(w3, w2, 0.55)!;
+        canvas.drawLine(
+          sA,
+          sB,
+          Paint()
+            ..color = const Color(0xFF9AD2FF).withValues(alpha: 0.20 * depthA)
+            ..strokeWidth = max(1.0, pxScale * 0.045)
+            ..strokeCap = StrokeCap.round,
+        );
+      }
     } else {
-      // Semi trailer upper box
+      // Semi trailer upper box + center door seam + ICC bumper + top clearance lights
       final u0 = cam.project(xL, beltY, z0);
       final u1 = cam.project(xR, beltY, z0);
       final u2 = cam.project(xR, roofY, z0);
@@ -1376,34 +1574,69 @@ class FsdVectorViewPainter extends CustomPainter {
             ],
           ),
       );
+      // Vertical trailer door split seam
+      canvas.drawLine(
+        cam.project(v.x, 0.95, z0 - 0.01),
+        cam.project(v.x, roofY - 0.06, z0 - 0.01),
+        Paint()
+          ..color = const Color(0xFF1A222D).withValues(alpha: 0.65 * depthA)
+          ..strokeWidth = max(1.0, pxScale * 0.04),
+      );
+      // DOT red/white conspicuity strip along lower trailer sill
+      canvas.drawLine(
+        cam.project(xL + 0.08, 0.92, z0 - 0.01),
+        cam.project(xR - 0.08, 0.92, z0 - 0.01),
+        Paint()
+          ..color = const Color(0xFFFF5A4E).withValues(alpha: 0.72 * depthA)
+          ..strokeWidth = max(1.4, pxScale * 0.06),
+      );
+      // 3 amber top trailer clearance marker lights
+      for (final mx in [-0.28, 0.0, 0.28]) {
+        canvas.drawCircle(
+          cam.project(v.x + mx, roofY - 0.09, z0 - 0.01),
+          max(1.2, pxScale * 0.045),
+          Paint()..color = const Color(0xFFFFB020).withValues(alpha: 0.85 * depthA),
+        );
+      }
     }
 
-    // 8. Dual glowing LED taillights (+ brake bloom & CHMSL)
-    final tailY = beltY - 0.14;
-    final tailGlow = v.braking ? 1.0 : 0.72;
+    // 8. Recessed dark taillight housings + dual glowing LED taillights (+ brake bloom & CHMSL)
+    final tailY = isSemi ? 0.78 : beltY - 0.14;
+    final tailGlow = v.braking ? 1.0 : 0.75;
     for (final side in [-1.0, 1.0]) {
       final tx0 = v.x + side * (halfW - 0.08);
-      final tx1 = v.x + side * (halfW - 0.36);
+      final tx1 = v.x + side * (halfW - 0.38);
       final p0 = cam.project(tx0, tailY, z0 - 0.01);
       final p1 = cam.project(tx1, tailY, z0 - 0.01);
-      final strokeW = max(2.2, cam.scaleAt(z0) * 0.11);
+      final strokeW = max(2.2, pxScale * 0.11);
 
+      // Dark recessed lens housing
+      canvas.drawLine(
+        p0,
+        p1,
+        Paint()
+          ..color = const Color(0xFF14080A).withValues(alpha: 0.85 * depthA)
+          ..strokeWidth = strokeW * 1.55
+          ..strokeCap = StrokeCap.round,
+      );
+      // Outer crimson glow
       canvas.drawLine(
         p0,
         p1,
         Paint()
           ..color = const Color(0xFFFF2828)
-              .withValues(alpha: (v.braking ? 0.78 : 0.42) * depthA)
-          ..strokeWidth = strokeW * (v.braking ? 2.8 : 1.9)
+              .withValues(alpha: (v.braking ? 0.84 : 0.44) * depthA)
+          ..strokeWidth = strokeW * (v.braking ? 3.0 : 2.0)
           ..strokeCap = StrokeCap.round
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, v.braking ? 8 : 4),
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, v.braking ? 9 : 4),
       );
+      // Crisp LED core
       canvas.drawLine(
         p0,
         p1,
         Paint()
           ..color = (v.braking
-                  ? const Color(0xFFFF5252)
+                  ? const Color(0xFFFF6860)
                   : const Color(0xFFE53935))
               .withValues(alpha: tailGlow * depthA)
           ..strokeWidth = strokeW
@@ -1411,34 +1644,131 @@ class FsdVectorViewPainter extends CustomPainter {
       );
     }
 
-    if (v.braking && v.archetype != _VehicleArchetype.semi) {
+    if (v.braking && !isSemi) {
       final c0 = cam.project(v.x - 0.22, roofY - 0.06, z0 + rearSlopeZ + 0.15);
       final c1 = cam.project(v.x + 0.22, roofY - 0.06, z0 + rearSlopeZ + 0.15);
       canvas.drawLine(
         c0,
         c1,
         Paint()
-          ..color = const Color(0xFFFF3838).withValues(alpha: 0.90 * depthA)
-          ..strokeWidth = max(1.8, cam.scaleAt(z0) * 0.06)
+          ..color = const Color(0xFFFF4040).withValues(alpha: 0.92 * depthA)
+          ..strokeWidth = max(1.8, pxScale * 0.06)
           ..strokeCap = StrokeCap.round,
       );
     }
 
-    // Subtle lead-target indicator halo under leadOne
+    _drawLeadLockArc(canvas, cam, v, halfW, depthA);
+  }
+
+  /// Draws a photorealistic traffic sprite anchored at the rear-bumper ground
+  /// point. Returns false if the sprite for this archetype is unavailable.
+  bool _drawTrafficSprite(Canvas canvas, ChaseCam3D cam, _TrafficItem v,
+      double halfW, double depthA) {
+    final kind = switch (v.archetype) {
+      _VehicleArchetype.sedan => VehicleSpriteKind.sedan,
+      _VehicleArchetype.suv => VehicleSpriteKind.suv,
+      _VehicleArchetype.pickup => VehicleSpriteKind.pickup,
+      _VehicleArchetype.semi => VehicleSpriteKind.semi,
+    };
+    final img = sprites?[kind];
+    if (img == null) return false;
+
+    // Sprite width in metres: body spans ~97% of the cutout (semi ~93%).
+    final bodyFrac = v.archetype == _VehicleArchetype.semi ? 0.925 : 0.968;
+    final widthM = (halfW * 2.0) / bodyFrac;
+    final ppm = cam.scaleAt(v.z);
+    final spriteW = widthM * ppm;
+    final spriteH = spriteW * img.height / img.width;
+    if (spriteW < 1.5) return true; // too small to matter, but handled
+
+    final ground = cam.project(v.x, 0.0, v.z);
+    const contactFrac = 0.986; // tyre contact patch within the cutout
+    final dst = Rect.fromLTWH(
+      ground.dx - spriteW * 0.5,
+      ground.dy - spriteH * contactFrac + spriteH * 0.012,
+      spriteW,
+      spriteH,
+    );
+    final src = Rect.fromLTWH(
+        0, 0, img.width.toDouble(), img.height.toDouble());
+
+    final paint = Paint()
+      ..filterQuality = FilterQuality.medium
+      ..isAntiAlias = true;
+    if (nightStealth) {
+      // Low-glare dark tint for Night Stealth.
+      paint.colorFilter = ColorFilter.mode(
+        Color.fromRGBO(120, 124, 134, depthA.clamp(0.0, 1.0)),
+        BlendMode.modulate,
+      );
+    } else {
+      paint.color = Colors.white.withValues(alpha: depthA.clamp(0.0, 1.0));
+    }
+    canvas.drawImageRect(img, src, dst, paint);
+
+    // Live brake-light glow layered over the sprite's own tail lamps.
+    if (v.braking && !nightStealth) {
+      final (lampY, lampX) = switch (v.archetype) {
+        _VehicleArchetype.sedan => (0.50, 0.27),
+        _VehicleArchetype.suv => (0.565, 0.25),
+        _VehicleArchetype.pickup => (0.575, 0.235),
+        _VehicleArchetype.semi => (0.955, 0.43),
+      };
+      final cy = dst.top + dst.height * lampY;
+      final radius = max(2.0, spriteW * 0.075);
+      for (final side in [-1.0, 1.0]) {
+        final c = Offset(dst.center.dx + side * spriteW * lampX, cy);
+        canvas.drawCircle(
+          c,
+          radius * 1.9,
+          Paint()
+            ..color = const Color(0xFFFF2020).withValues(alpha: 0.55 * depthA)
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, radius * 0.9),
+        );
+        canvas.drawCircle(
+          c,
+          radius * 0.55,
+          Paint()
+            ..color = const Color(0xFFFF8A80).withValues(alpha: 0.85 * depthA)
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, radius * 0.25),
+        );
+      }
+    }
+    return true;
+  }
+
+  void _drawLeadLockArc(Canvas canvas, ChaseCam3D cam, _TrafficItem v,
+      double halfW, double depthA) {
     if (v.isLead && !nightStealth) {
-      final pL = cam.project(xL, 0.03, z0 - 0.35);
-      final pR = cam.project(xR, 0.03, z0 - 0.35);
-      canvas.drawLine(
-        pL,
-        pR,
+      final lockColor = v.braking
+          ? const Color(0xFFFF6B4A)
+          : const Color(0xFF3DDCFF);
+      final lockPulse = 0.72 + 0.28 * sin(animPhase * pi * 4.0);
+      final arcPts = <Offset>[];
+      const arcSegs = 8;
+      for (int i = 0; i <= arcSegs; i++) {
+        final t = (i / arcSegs) * 2.0 - 1.0; // -1..1
+        final ax = v.x + t * (halfW + 0.32);
+        final az = v.z - 0.48 + (t * t) * 0.38;
+        arcPts.add(cam.project(ax, 0.03, az));
+      }
+      final arcPath = _smoothPolyline(arcPts);
+      canvas.drawPath(
+        arcPath,
         Paint()
-          ..color = (v.braking
-                  ? const Color(0xFFFF6B4A)
-                  : const Color(0xFF3DDCFF))
-              .withValues(alpha: 0.65 * depthA)
-          ..strokeWidth = 2.2
+          ..color = lockColor.withValues(alpha: 0.38 * depthA * lockPulse)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 6.0
           ..strokeCap = StrokeCap.round
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+      );
+      canvas.drawPath(
+        arcPath,
+        Paint()
+          ..color = lockColor.withValues(alpha: 0.85 * depthA * lockPulse)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.2
+          ..strokeCap = StrokeCap.round,
       );
     }
   }
@@ -1448,7 +1778,7 @@ class FsdVectorViewPainter extends CustomPainter {
   // ---------------------------------------------------------------------------
 
   void _drawRivianR1S(Canvas canvas, Size size, ChaseCam3D cam) {
-    // Physical vehicle dynamics (heading yaw, body roll, brake pitch-dive)
+    // Physical vehicle dynamics (heading yaw, body roll, brake pitch-dive, road heave)
     final yawRad = (state.steeringAngleDeg / 36.0).clamp(-1.0, 1.0) * 0.11;
     final rollRad = (state.lateralG / 0.55).clamp(-1.0, 1.0) * 0.038;
     final isBraking = state.aEgo < -0.35 ||
@@ -1456,6 +1786,17 @@ class FsdVectorViewPainter extends CustomPainter {
     final pitchRad = isBraking
         ? (state.aEgo.clamp(-2.5, 0.0) / 2.5) * 0.026
         : 0.0;
+    final speedNorm = (state.vEgo / 28.0).clamp(0.0, 1.0);
+    final suspHeave = sin(animPhase * pi * 4.0) * 0.008 * speedNorm;
+
+    // Precompute trig once per frame for 60 fps vertex transforms
+    final cosR = cos(rollRad);
+    final sinR = sin(rollRad);
+    final cosP = cos(pitchRad);
+    final sinP = sin(pitchRad);
+    final cosY = cos(yawRad);
+    final sinY = sin(yawRad);
+    final pxNear = cam.scaleAt(0.0);
 
     final leftTurn = state.leftBlinker ||
         (state.navGuided.showPathHighlight &&
@@ -1467,31 +1808,31 @@ class FsdVectorViewPainter extends CustomPainter {
 
     // Transform local R1S coordinates (lx, ly, lz) -> world -> 2D screen Offset
     // Pivot around center of rear axle / CG (0, 0.48, 1.75)
-    Offset p3(double lx, double ly, double lz) {
+    Offset p3(double lx, double ly, double lz, {bool grounded = false}) {
       final px = lx;
-      final py = ly - 0.48;
+      final py = (ly + (grounded ? 0.0 : suspHeave)) - 0.48;
       final pz = lz - 1.75;
 
       // Roll around Z
-      final rx = px * cos(rollRad) - py * sin(rollRad);
-      final ry1 = px * sin(rollRad) + py * cos(rollRad);
+      final rx = px * cosR - py * sinR;
+      final ry1 = px * sinR + py * cosR;
 
       // Pitch around X (nose dive on braking)
-      final ry = ry1 * cos(pitchRad) - pz * sin(pitchRad);
-      final rz1 = ry1 * sin(pitchRad) + pz * cos(pitchRad);
+      final ry = ry1 * cosP - pz * sinP;
+      final rz1 = ry1 * sinP + pz * cosP;
 
       // Yaw around Y
-      final wx = rx * cos(yawRad) + rz1 * sin(yawRad);
-      final wz = -rx * sin(yawRad) + rz1 * cos(yawRad) + 1.75;
-      final wy = max(0.0, ry + 0.48);
+      final wx = rx * cosY + rz1 * sinY;
+      final wz = -rx * sinY + rz1 * cosY + 1.75;
+      final wy = grounded ? ly : max(0.0, ry + 0.48);
 
       return cam.project(wx, wy, wz);
     }
 
-    Path poly(List<(double, double, double)> pts) {
+    Path poly(List<(double, double, double)> pts, {bool grounded = false}) {
       final path = Path();
       for (int i = 0; i < pts.length; i++) {
-        final o = p3(pts[i].$1, pts[i].$2, pts[i].$3);
+        final o = p3(pts[i].$1, pts[i].$2, pts[i].$3, grounded: grounded);
         if (i == 0) {
           path.moveTo(o.dx, o.dy);
         } else {
@@ -1500,6 +1841,17 @@ class FsdVectorViewPainter extends CustomPainter {
       }
       path.close();
       return path;
+    }
+
+    Path rPoly(
+      List<(double, double, double)> pts,
+      double cornerRadiusM, {
+      bool grounded = false,
+    }) {
+      final projected = [
+        for (final pt in pts) p3(pt.$1, pt.$2, pt.$3, grounded: grounded),
+      ];
+      return _roundedPoly(projected, max(2.0, pxNear * cornerRadiusM));
     }
 
     // --- 9A. Volumetric Dual Forward Headlight Beam Cones onto Asphalt ---
@@ -1511,9 +1863,9 @@ class FsdVectorViewPainter extends CustomPainter {
           (hx + 0.16, 0.02, 5.05),
           (hx + side * 2.35 + 1.25, 0.02, 32.0),
           (hx + side * 0.45 - 1.25, 0.02, 32.0),
-        ]);
-        final pNear = p3(hx, 0.02, 5.1);
-        final pFar = p3(hx + side * 1.4, 0.02, 32.0);
+        ], grounded: true);
+        final pNear = p3(hx, 0.02, 5.1, grounded: true);
+        final pFar = p3(hx + side * 1.4, 0.02, 32.0, grounded: true);
         canvas.drawPath(
           beam,
           Paint()
@@ -1521,8 +1873,8 @@ class FsdVectorViewPainter extends CustomPainter {
               pNear,
               pFar,
               const [
-                Color(0x42FFF6E4),
-                Color(0x1EE6F2FF),
+                Color(0x46FFF6E4),
+                Color(0x20E6F2FF),
                 Color(0x00A8C8F0),
               ],
               const [0.0, 0.42, 1.0],
@@ -1532,86 +1884,122 @@ class FsdVectorViewPainter extends CustomPainter {
       }
     }
 
-    // --- 9B. Crimson Taillight Reflection Bounce on Asphalt Behind Rear Bumper ---
+    // --- 9B. Crimson Taillight & Amber Turn-Signal Reflection Bounce on Asphalt ---
     final rearBounce = poly([
-      (-1.28, 0.02, 0.08),
-      (1.28, 0.02, 0.08),
-      (1.58, 0.02, -3.1),
-      (-1.58, 0.02, -3.1),
-    ]);
+      (-1.32, 0.02, 0.08),
+      (1.32, 0.02, 0.08),
+      (1.64, 0.02, -3.2),
+      (-1.64, 0.02, -3.2),
+    ], grounded: true);
     canvas.drawPath(
       rearBounce,
       Paint()
         ..shader = ui.Gradient.linear(
-          p3(0.0, 0.02, 0.05),
-          p3(0.0, 0.02, -3.1),
+          p3(0.0, 0.02, 0.05, grounded: true),
+          p3(0.0, 0.02, -3.2, grounded: true),
           [
-            Color(isBraking ? 0x62FF2020 : 0x30E62424),
+            Color(isBraking ? 0x6AFF2020 : 0x34E62424),
             Colors.transparent,
           ],
         )
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, isBraking ? 14 : 9),
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, isBraking ? 15 : 9),
     );
 
+    if (blinkOn && (leftTurn || rightTurn) && !nightStealth) {
+      final tSide = leftTurn ? -1.0 : 1.0;
+      final amberBounce = poly([
+        (tSide * 0.55, 0.02, 0.35),
+        (tSide * 1.55, 0.02, 0.35),
+        (tSide * 2.05, 0.02, -1.9),
+        (tSide * 0.65, 0.02, -1.9),
+      ], grounded: true);
+      canvas.drawPath(
+        amberBounce,
+        Paint()
+          ..color = const Color(0x42FFA800)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12),
+      );
+    }
+
     // --- 9C. Grounded 3D Ambient-Occlusion Contact Shadow ---
-    final aoOuter = poly([
-      (-1.24, 0.01, -0.22),
-      (1.24, 0.01, -0.22),
-      (1.22, 0.01, 5.25),
-      (-1.22, 0.01, 5.25),
-    ]);
+    final aoOuter = rPoly([
+      (-1.26, 0.01, -0.22),
+      (1.26, 0.01, -0.22),
+      (1.24, 0.01, 5.25),
+      (-1.24, 0.01, 5.25),
+    ], 0.14, grounded: true);
     canvas.drawPath(
       aoOuter,
       Paint()
-        ..color = const Color(0xC8000000)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 11),
+        ..color = const Color(0xCC000000)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12),
     );
-    final aoCore = poly([
+    final aoCore = rPoly([
       (-1.08, 0.01, 0.02),
       (1.08, 0.01, 0.02),
       (1.06, 0.01, 4.95),
       (-1.06, 0.01, 4.95),
-    ]);
-    canvas.drawPath(aoCore, Paint()..color = const Color(0xE8000000));
+    ], 0.10, grounded: true);
+    canvas.drawPath(aoCore, Paint()..color = const Color(0xEC000000));
+
+    // --- 9C2. Photorealistic Red Canyon R1S sprite + live LED lighting ---
+    final r1sSprite = _spritesReady ? sprites?.r1s : null;
+    if (r1sSprite != null) {
+      _drawRivianR1SSprite(
+        canvas,
+        cam,
+        r1sSprite,
+        pxNear: pxNear,
+        yawRad: yawRad,
+        rollRad: rollRad,
+        pitchRad: pitchRad,
+        suspHeave: suspHeave,
+        isBraking: isBraking,
+        leftTurn: leftTurn,
+        rightTurn: rightTurn,
+        blinkOn: blinkOn,
+      );
+      return;
+    }
 
     // --- 9D. Chunky All-Terrain Tires & Wheel Wells ---
     for (final side in [-1.0, 1.0]) {
       final outerX = side * 1.04;
       final innerX = side * 0.68;
-      // Rear AT tire block
-      final rearTire = poly([
+      // Rear AT tire block (rounded tire shoulders)
+      final rearTire = rPoly([
         (min(outerX, innerX), 0.0, 0.28),
         (max(outerX, innerX), 0.0, 0.28),
         (max(outerX, innerX), 0.56, 0.28),
         (min(outerX, innerX), 0.56, 0.28),
-      ]);
+      ], 0.06, grounded: true);
       canvas.drawPath(
         rearTire,
         Paint()
           ..shader = ui.Gradient.linear(
-            p3(side * 0.86, 0.56, 0.28),
-            p3(side * 0.86, 0.0, 0.28),
-            const [Color(0xFF1E242D), Color(0xFF0A0D12)],
+            p3(side * 0.86, 0.56, 0.28, grounded: true),
+            p3(side * 0.86, 0.0, 0.28, grounded: true),
+            const [Color(0xFF212832), Color(0xFF0A0D12)],
           ),
       );
       // Subtle AT tire tread ribs
       for (int r = 1; r <= 3; r++) {
         final ry = r * 0.12;
         canvas.drawLine(
-          p3(min(outerX, innerX) + 0.04, ry, 0.27),
-          p3(max(outerX, innerX) - 0.04, ry, 0.27),
+          p3(min(outerX, innerX) + 0.04, ry, 0.27, grounded: true),
+          p3(max(outerX, innerX) - 0.04, ry, 0.27, grounded: true),
           Paint()
-            ..color = const Color(0xFF2B333E)
+            ..color = const Color(0xFF2D3642)
             ..strokeWidth = 1.2,
         );
       }
       // Matte dark charcoal fender cladding arch over rear wheel
-      final arch = poly([
-        (side * 1.06, 0.34, 0.08),
-        (side * 1.00, 0.34, 0.08),
-        (side * 1.00, 0.64, 0.12),
-        (side * 1.06, 0.64, 0.12),
-      ]);
+      final arch = rPoly([
+        (side * 1.07, 0.34, 0.08),
+        (side * 0.99, 0.34, 0.08),
+        (side * 0.99, 0.65, 0.12),
+        (side * 1.07, 0.65, 0.12),
+      ], 0.04);
       canvas.drawPath(arch, Paint()..color = RedCanyonPalette.cladding);
     }
 
@@ -1668,16 +2056,25 @@ class FsdVectorViewPainter extends CustomPainter {
             const [Color(0xFF1F354F), Color(0xFF0B131E)],
           ),
       );
+
+      // Signature Gen-1 Rivian satin-silver floating-roof accent trim along side roofline
+      canvas.drawLine(
+        p3(roofSx, 1.83, 0.34),
+        p3(roofSx, 1.83, 3.22),
+        Paint()
+          ..color = const Color(0xFFD0DCE8)
+          ..strokeWidth = max(1.6, pxNear * 0.024)
+          ..strokeCap = StrokeCap.round,
+      );
     }
 
-    // --- 9F. Sculpted Front Hood & Glossy Panoramic Glass Roof ---
-    // Subtle front hood visible over the roofline
-    final hood = poly([
+    // --- 9F. Sculpted Front Hood, Flush Roof Rails & Panoramic Glass Roof ---
+    final hood = rPoly([
       (-0.92, 1.22, 3.70),
       (0.92, 1.22, 3.70),
       (0.88, 1.15, 5.02),
       (-0.88, 1.15, 5.02),
-    ]);
+    ], 0.10);
     canvas.drawPath(
       hood,
       Paint()
@@ -1688,13 +2085,13 @@ class FsdVectorViewPainter extends CustomPainter {
         ),
     );
 
-    // Outer Red Canyon roof perimeter frame
-    final roofFrame = poly([
+    // Outer Red Canyon rounded roof perimeter frame
+    final roofFrame = rPoly([
       (-0.86, 1.85, 0.26),
       (0.86, 1.85, 0.26),
       (0.82, 1.84, 3.38),
       (-0.82, 1.84, 3.38),
-    ]);
+    ], 0.14);
     canvas.drawPath(
       roofFrame,
       Paint()
@@ -1712,13 +2109,34 @@ class FsdVectorViewPainter extends CustomPainter {
         ),
     );
 
+    // Signature Gen-1 R1S satin-silver outer roof-edge trim accents
+    for (final side in [-1.0, 1.0]) {
+      canvas.drawLine(
+        p3(side * 0.85, 1.855, 0.30),
+        p3(side * 0.81, 1.845, 3.30),
+        Paint()
+          ..color = const Color(0xB8D8E4F0)
+          ..strokeWidth = max(1.5, pxNear * 0.022)
+          ..strokeCap = StrokeCap.round,
+      );
+      // Flush dark satin longitudinal roof rail channels
+      canvas.drawLine(
+        p3(side * 0.76, 1.862, 0.42),
+        p3(side * 0.73, 1.852, 3.16),
+        Paint()
+          ..color = const Color(0xFF141A22)
+          ..strokeWidth = max(2.0, pxNear * 0.032)
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
     // Glossy dark-tinted Panoramic Glass Roof with diagonal twilight sky reflection
-    final panoGlass = poly([
-      (-0.71, 1.865, 0.42),
-      (0.71, 1.865, 0.42),
-      (0.68, 1.855, 3.16),
-      (-0.68, 1.855, 3.16),
-    ]);
+    final panoGlass = rPoly([
+      (-0.70, 1.865, 0.42),
+      (0.70, 1.865, 0.42),
+      (0.67, 1.855, 3.16),
+      (-0.67, 1.855, 3.16),
+    ], 0.11);
     canvas.drawPath(
       panoGlass,
       Paint()
@@ -1726,41 +2144,50 @@ class FsdVectorViewPainter extends CustomPainter {
           p3(-0.70, 1.86, 3.1),
           p3(0.70, 1.86, 0.4),
           const [
-            Color(0xFF1E344F),
+            Color(0xFF223C5C),
             Color(0xFF0E1928),
-            Color(0xFF284668),
-            Color(0xFF0A111B),
+            Color(0xFF2D4F74),
+            Color(0xFF09101A),
           ],
           const [0.0, 0.38, 0.62, 1.0],
         ),
     );
     // Crisp specular sky-sheen streak across panoramic roof
     final roofSheen = poly([
-      (-0.62, 1.87, 1.25),
+      (-0.60, 1.87, 1.25),
       (-0.18, 1.87, 1.25),
       (0.28, 1.86, 2.75),
       (-0.10, 1.86, 2.75),
     ]);
     canvas.drawPath(
       roofSheen,
-      Paint()..color = const Color(0x289AD2FF),
+      Paint()..color = const Color(0x2E9AD2FF),
     );
 
-    // --- 9G. Left & Right Sculpted Side Mirrors (+ Amber Repeater LEDs) ---
+    // --- 9G. Left & Right Sculpted Side Mirrors (+ Stalks & Amber Repeater LEDs) ---
     for (final side in [-1.0, 1.0]) {
       final mxIn = side * 0.96;
-      final mxOut = side * 1.22;
-      final mirrorPod = poly([
+      final mxOut = side * 1.23;
+      // Dark mirror stalk
+      canvas.drawLine(
+        p3(side * 0.90, 1.21, 3.24),
+        p3(mxIn, 1.24, 3.20),
+        Paint()
+          ..color = RedCanyonPalette.cladding
+          ..strokeWidth = max(2.2, pxNear * 0.045)
+          ..strokeCap = StrokeCap.round,
+      );
+      final mirrorPod = rPoly([
         (mxIn, 1.18, 3.22),
         (mxOut, 1.20, 3.16),
-        (mxOut, 1.33, 3.16),
-        (mxIn, 1.31, 3.22),
-      ]);
+        (mxOut, 1.34, 3.16),
+        (mxIn, 1.32, 3.22),
+      ], 0.05);
       canvas.drawPath(
         mirrorPod,
         Paint()
           ..shader = ui.Gradient.linear(
-            p3(mxOut, 1.33, 3.16),
+            p3(mxOut, 1.34, 3.16),
             p3(mxOut, 1.18, 3.16),
             const [RedCanyonPalette.specular, RedCanyonPalette.shadow],
           ),
@@ -1769,13 +2196,13 @@ class FsdVectorViewPainter extends CustomPainter {
       final activeSide = (side < 0 && leftTurn) || (side > 0 && rightTurn);
       if (blinkOn && activeSide) {
         final mA = p3(side * 1.05, 1.26, 3.15);
-        final mB = p3(side * 1.20, 1.26, 3.15);
+        final mB = p3(side * 1.21, 1.26, 3.15);
         canvas.drawLine(
           mA,
           mB,
           Paint()
             ..color = const Color(0xFFFFB020)
-            ..strokeWidth = 5.0
+            ..strokeWidth = 5.5
             ..strokeCap = StrokeCap.round
             ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
         );
@@ -1784,28 +2211,48 @@ class FsdVectorViewPainter extends CustomPainter {
           mB,
           Paint()
             ..color = const Color(0xFFFFE082)
-            ..strokeWidth = 2.2
+            ..strokeWidth = 2.4
             ..strokeCap = StrokeCap.round,
         );
       }
     }
 
-    // --- 9H. Rear Bumper Valance & Silver/Gunmetal Skid Plate Diffuser ---
-    final lowerValance = poly([
+    // --- 9H. Rear Bumper Valance, Lower Reflectors & Silver/Gunmetal Skid Plate ---
+    final lowerValance = rPoly([
       (-1.02, 0.28, 0.04),
       (1.02, 0.28, 0.04),
-      (1.04, 0.50, 0.02),
-      (-1.04, 0.50, 0.02),
-    ]);
-    canvas.drawPath(lowerValance, Paint()..color = RedCanyonPalette.cladding);
+      (1.04, 0.51, 0.02),
+      (-1.04, 0.51, 0.02),
+    ], 0.09);
+    canvas.drawPath(
+      lowerValance,
+      Paint()
+        ..shader = ui.Gradient.linear(
+          p3(0.0, 0.51, 0.02),
+          p3(0.0, 0.28, 0.04),
+          const [RedCanyonPalette.claddingEdge, RedCanyonPalette.cladding],
+        ),
+    );
+
+    // Lower bumper crimson safety reflectors flanking skid plate
+    for (final side in [-1.0, 1.0]) {
+      canvas.drawLine(
+        p3(side * 0.78, 0.41, 0.015),
+        p3(side * 0.94, 0.41, 0.015),
+        Paint()
+          ..color = const Color(0xCCDC2626)
+          ..strokeWidth = max(2.0, pxNear * 0.032)
+          ..strokeCap = StrokeCap.round,
+      );
+    }
 
     // Sculpted silver/gunmetal rear skid plate diffuser
-    final skidPlate = poly([
+    final skidPlate = rPoly([
       (-0.66, 0.26, 0.02),
       (0.66, 0.26, 0.02),
       (0.74, 0.44, 0.01),
       (-0.74, 0.44, 0.01),
-    ]);
+    ], 0.06);
     canvas.drawPath(
       skidPlate,
       Paint()
@@ -1832,13 +2279,13 @@ class FsdVectorViewPainter extends CustomPainter {
       );
     }
 
-    // --- 9I. Red Canyon Metallic Lower & Upper Split Tailgate ---
-    final rearTailgate = poly([
+    // --- 9I. Red Canyon Metallic Rounded-Shoulder Split Tailgate ---
+    final rearTailgate = rPoly([
       (-1.04, 0.50, 0.02),
       (1.04, 0.50, 0.02),
-      (1.02, 1.22, 0.06),
-      (-1.02, 1.22, 0.06),
-    ]);
+      (1.01, 1.22, 0.06),
+      (-1.01, 1.22, 0.06),
+    ], 0.14);
     canvas.drawPath(
       rearTailgate,
       Paint()
@@ -1857,29 +2304,38 @@ class FsdVectorViewPainter extends CustomPainter {
         ),
     );
 
-    // Sculpted upper-shoulder metallic bevel highlight (below lightbar)
-    final shoulderBevel = poly([
-      (-0.98, 0.98, 0.04),
-      (0.98, 0.98, 0.04),
-      (1.01, 1.21, 0.06),
-      (-1.01, 1.21, 0.06),
-    ]);
+    // Sculpted upper-shoulder metallic clearcoat bevel highlight (below lightbar)
+    final shoulderBevel = rPoly([
+      (-0.98, 0.96, 0.04),
+      (0.98, 0.96, 0.04),
+      (1.00, 1.21, 0.06),
+      (-1.00, 1.21, 0.06),
+    ], 0.08);
     canvas.drawPath(
       shoulderBevel,
       Paint()
         ..shader = ui.Gradient.linear(
           p3(0.0, 1.21, 0.06),
-          p3(0.0, 0.98, 0.04),
+          p3(0.0, 0.96, 0.04),
           const [
-            Color(0x58FFA870),
-            Color(0x28F47C48),
+            Color(0x64FFB480),
+            Color(0x2EF47C48),
             Color(0x006E1B11),
           ],
           const [0.0, 0.45, 1.0],
         ),
     );
 
-    // Split tailgate horizontal seam + subtle license plate recess
+    // Subtle cool twilight clearcoat rim along lower tailgate crease
+    canvas.drawLine(
+      p3(-0.95, 0.52, 0.02),
+      p3(0.95, 0.52, 0.02),
+      Paint()
+        ..color = const Color(0x38FFA870)
+        ..strokeWidth = 1.2,
+    );
+
+    // Split tailgate horizontal seam + license plate recess + minimalist Rivian compass mark
     canvas.drawLine(
       p3(-0.96, 0.76, 0.02),
       p3(0.96, 0.76, 0.02),
@@ -1887,50 +2343,63 @@ class FsdVectorViewPainter extends CustomPainter {
         ..color = RedCanyonPalette.deepShadow.withValues(alpha: 0.72)
         ..strokeWidth = 1.4,
     );
-    final plateRecess = poly([
+    // Minimalist dark-chrome Rivian compass diamond emblem centered below lightbar
+    final emblem = poly([
+      (0.0, 0.94, 0.025),
+      (0.055, 0.885, 0.025),
+      (0.0, 0.83, 0.025),
+      (-0.055, 0.885, 0.025),
+    ]);
+    canvas.drawPath(
+      emblem,
+      Paint()
+        ..color = const Color(0xB8E2E8F0)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = max(1.2, pxNear * 0.018),
+    );
+
+    final plateRecess = rPoly([
       (-0.26, 0.56, 0.02),
       (0.26, 0.56, 0.02),
       (0.29, 0.74, 0.02),
       (-0.29, 0.74, 0.02),
-    ]);
+    ], 0.04);
     canvas.drawPath(
       plateRecess,
       Paint()..color = RedCanyonPalette.deepShadow.withValues(alpha: 0.55),
     );
-    // Subtle Rivian license plate highlight
-    final plate = poly([
+    final plate = rPoly([
       (-0.18, 0.59, 0.015),
       (0.18, 0.59, 0.015),
       (0.18, 0.71, 0.015),
       (-0.18, 0.71, 0.015),
-    ]);
+    ], 0.025);
     canvas.drawPath(plate, Paint()..color = const Color(0xFFD6DCE4));
 
     // --- 9J. Upper Greenhouse, Blacked-Out D-Pillars & Wrap-Around Rear Glass ---
-    // Blacked-out D-pillar outer shell
-    final greenhouseOuter = poly([
-      (-1.01, 1.22, 0.06),
-      (1.01, 1.22, 0.06),
+    final greenhouseOuter = rPoly([
+      (-1.00, 1.22, 0.06),
+      (1.00, 1.22, 0.06),
       (0.86, 1.85, 0.26),
       (-0.86, 1.85, 0.26),
-    ]);
+    ], 0.12);
     canvas.drawPath(
       greenhouseOuter,
       Paint()
         ..shader = ui.Gradient.linear(
           p3(0.0, 1.85, 0.26),
           p3(0.0, 1.22, 0.06),
-          const [Color(0xFF19222E), Color(0xFF0A0E14)],
+          const [Color(0xFF1A2431), Color(0xFF0A0E14)],
         ),
     );
 
-    // Subtle Red Canyon body-colored roof spoiler lip
-    final spoilerLip = poly([
+    // Sculpted Red Canyon body-colored roof spoiler lip with cool clearcoat rim
+    final spoilerLip = rPoly([
       (-0.86, 1.79, 0.22),
       (0.86, 1.79, 0.22),
       (0.85, 1.86, 0.26),
       (-0.85, 1.86, 0.26),
-    ]);
+    ], 0.06);
     canvas.drawPath(
       spoilerLip,
       Paint()
@@ -1947,12 +2416,12 @@ class FsdVectorViewPainter extends CustomPainter {
     );
 
     // Wrap-around dark tinted rear window
-    final rearGlass = poly([
-      (-0.86, 1.25, 0.07),
-      (0.86, 1.25, 0.07),
+    final rearGlass = rPoly([
+      (-0.85, 1.25, 0.07),
+      (0.85, 1.25, 0.07),
       (0.75, 1.77, 0.22),
       (-0.75, 1.77, 0.22),
-    ]);
+    ], 0.09);
     canvas.drawPath(
       rearGlass,
       Paint()
@@ -1960,7 +2429,7 @@ class FsdVectorViewPainter extends CustomPainter {
           p3(-0.75, 1.77, 0.22),
           p3(0.75, 1.25, 0.07),
           const [
-            Color(0xFF223954),
+            Color(0xFF253E5C),
             Color(0xFF101C2C),
             Color(0xFF080E17),
           ],
@@ -1969,14 +2438,23 @@ class FsdVectorViewPainter extends CustomPainter {
     );
     // Crisp sky-reflection specular band on rear glass
     final glassSheen = poly([
-      (-0.70, 1.54, 0.15),
+      (-0.68, 1.54, 0.15),
       (0.22, 1.74, 0.21),
       (0.46, 1.74, 0.21),
       (-0.46, 1.48, 0.13),
     ]);
     canvas.drawPath(
       glassSheen,
-      Paint()..color = const Color(0x289AD2FF),
+      Paint()..color = const Color(0x2C9AD2FF),
+    );
+    // Rear wiper blade tucked cleanly at base of rear glass
+    canvas.drawLine(
+      p3(-0.02, 1.27, 0.07),
+      p3(0.36, 1.29, 0.075),
+      Paint()
+        ..color = const Color(0xFF18202A)
+        ..strokeWidth = max(1.8, pxNear * 0.024)
+        ..strokeCap = StrokeCap.round,
     );
 
     // --- 9K. CHMSL (Center High-Mount Stop Light) ---
@@ -1987,8 +2465,8 @@ class FsdVectorViewPainter extends CustomPainter {
         chmslL,
         chmslR,
         Paint()
-          ..color = const Color(0xCCFF2424)
-          ..strokeWidth = 9.0
+          ..color = const Color(0xD4FF2424)
+          ..strokeWidth = 9.5
           ..strokeCap = StrokeCap.round
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9),
       );
@@ -1996,8 +2474,8 @@ class FsdVectorViewPainter extends CustomPainter {
         chmslL,
         chmslR,
         Paint()
-          ..color = const Color(0xFFFF7A7A)
-          ..strokeWidth = 3.2
+          ..color = const Color(0xFFFF8880)
+          ..strokeWidth = 3.4
           ..strokeCap = StrokeCap.round,
       );
     } else {
@@ -2011,10 +2489,18 @@ class FsdVectorViewPainter extends CustomPainter {
       );
     }
 
-    // --- 9L. Iconic Gen-1 Rivian Full-Width Rear Lightbar (3-Pass Bloom) ---
+    // --- 9L. Iconic Gen-1 Rivian Gloss-Black Lightbar Housing + 3-Pass Crimson Blade ---
+    final lbHousing = rPoly([
+      (-1.01, 1.06, 0.04),
+      (1.01, 1.06, 0.04),
+      (1.01, 1.16, 0.045),
+      (-1.01, 1.16, 0.045),
+    ], 0.04);
+    canvas.drawPath(lbHousing, Paint()..color = const Color(0xE80A0D12));
+
     final lbL = p3(-0.99, 1.11, 0.03);
     final lbR = p3(0.99, 1.11, 0.03);
-    final lbThick = max(4.2, cam.scaleAt(0.0) * 0.068);
+    final lbThick = max(4.2, pxNear * 0.066);
 
     // Pass 1: Wide atmospheric crimson bloom
     canvas.drawLine(
@@ -2022,9 +2508,9 @@ class FsdVectorViewPainter extends CustomPainter {
       lbR,
       Paint()
         ..color = isBraking
-            ? const Color(0xD8FF1E1E)
-            : const Color(0x88FF2626)
-        ..strokeWidth = lbThick * (isBraking ? 4.2 : 2.6)
+            ? const Color(0xE0FF1E1E)
+            : const Color(0x8CFF2626)
+        ..strokeWidth = lbThick * (isBraking ? 4.4 : 2.7)
         ..strokeCap = StrokeCap.round
         ..maskFilter = MaskFilter.blur(BlurStyle.normal, isBraking ? 18 : 10),
     );
@@ -2045,8 +2531,8 @@ class FsdVectorViewPainter extends CustomPainter {
       lbR,
       Paint()
         ..color = isBraking
-            ? const Color(0xFFFFB8B0)
-            : const Color(0xFFFF7A72)
+            ? const Color(0xFFFFC2BA)
+            : const Color(0xFFFF8278)
         ..strokeWidth = max(1.8, lbThick * 0.45)
         ..strokeCap = StrokeCap.round,
     );
@@ -2060,8 +2546,8 @@ class FsdVectorViewPainter extends CustomPainter {
           a0,
           a1,
           Paint()
-            ..color = const Color(0xE8FFA800)
-            ..strokeWidth = lbThick * 3.4
+            ..color = const Color(0xF0FFA800)
+            ..strokeWidth = lbThick * 3.6
             ..strokeCap = StrokeCap.round
             ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12),
         );
@@ -2069,7 +2555,7 @@ class FsdVectorViewPainter extends CustomPainter {
           a0,
           a1,
           Paint()
-            ..color = const Color(0xFFFFD15C)
+            ..color = const Color(0xFFFFD666)
             ..strokeWidth = lbThick * 1.25
             ..strokeCap = StrokeCap.round,
         );
@@ -2078,6 +2564,271 @@ class FsdVectorViewPainter extends CustomPainter {
       if (leftTurn) drawAmberSegment(-0.99, -0.64);
       if (rightTurn) drawAmberSegment(0.64, 0.99);
     }
+  }
+
+  // Measured normalized coordinates on assets/vehicles/r1s_red_canyon.png
+  // (y_frac, x_left_frac, x_right_frac).
+  static const double _r1sLightbarY = 0.641;
+  static const double _r1sLightbarXL = 0.062;
+  static const double _r1sLightbarXR = 0.940;
+  static const double _r1sChmslY = 0.034;
+  static const double _r1sMirrorY = 0.150;
+  static const double _r1sMirrorLX = 0.082;
+  static const double _r1sMirrorRX = 0.918;
+  static const double _r1sContactY = 0.986;
+
+  /// Photorealistic studio-rendered 2022 Rivian R1S (Gen 1, Red Canyon) sprite
+  /// with live dynamic LED lighting layered on the measured lightbar, CHMSL
+  /// and mirror coordinates.
+  void _drawRivianR1SSprite(
+    Canvas canvas,
+    ChaseCam3D cam,
+    ui.Image img, {
+    required double pxNear,
+    required double yawRad,
+    required double rollRad,
+    required double pitchRad,
+    required double suspHeave,
+    required bool isBraking,
+    required bool leftTurn,
+    required bool rightTurn,
+    required bool blinkOn,
+  }) {
+    // Full sprite width in metres (body + mirrors span ~97% of the cutout).
+    const spriteWidthM = 2.16;
+    final spriteW = spriteWidthM * pxNear;
+    final spriteH = spriteW * img.height / img.width;
+    final ground = cam.project(0.0, 0.0, 0.0);
+    final heavePx = suspHeave * pxNear;
+    // Brake dive: tiny downward squash of the body.
+    final dive = pitchRad.abs() * 0.6;
+
+    canvas.save();
+    canvas.translate(ground.dx, ground.dy - heavePx);
+    // Subtle steering yaw + body roll into turns.
+    canvas.rotate(rollRad - yawRad * 0.28);
+    canvas.translate(yawRad * spriteW * 0.06, 0.0);
+
+    final dst = Rect.fromLTWH(
+      -spriteW * 0.5,
+      -spriteH * _r1sContactY,
+      spriteW,
+      spriteH * (1.0 - dive),
+    );
+    final src =
+        Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble());
+    final paint = Paint()
+      ..filterQuality = FilterQuality.high
+      ..isAntiAlias = true;
+    if (nightStealth) {
+      // Clean low-glare dark tint: keeps the Red Canyon hue readable without
+      // bright reflections on the windshield at night.
+      paint.colorFilter = const ColorFilter.mode(
+        Color(0xFF8C7A74),
+        BlendMode.modulate,
+      );
+    }
+    canvas.drawImageRect(img, src, dst, paint);
+
+    Offset sp(double xf, double yf) => Offset(
+          dst.left + xf * dst.width,
+          dst.top + yf * dst.height,
+        );
+
+    final glare = nightStealth ? 0.55 : 1.0;
+    final lbL = sp(_r1sLightbarXL, _r1sLightbarY);
+    final lbR = sp(_r1sLightbarXR, _r1sLightbarY);
+    final lbThick = max(3.0, dst.height * 0.020);
+
+    // Pass 1: wide atmospheric crimson bloom
+    canvas.drawLine(
+      lbL,
+      lbR,
+      Paint()
+        ..color = (isBraking
+                ? const Color(0xD8FF1E1E)
+                : const Color(0x70FF2626))
+            .withValues(alpha: (isBraking ? 0.85 : 0.44) * glare)
+        ..strokeWidth = lbThick * (isBraking ? 4.2 : 2.4)
+        ..strokeCap = StrokeCap.round
+        ..blendMode = BlendMode.plus
+        ..maskFilter =
+            MaskFilter.blur(BlurStyle.normal, isBraking ? 16 : 9),
+    );
+    // Pass 2: tight intense crimson LED halo
+    canvas.drawLine(
+      lbL,
+      lbR,
+      Paint()
+        ..color = (isBraking
+                ? const Color(0xFFFF3B30)
+                : const Color(0xD8E62828))
+            .withValues(alpha: (isBraking ? 0.95 : 0.80) * glare)
+        ..strokeWidth = lbThick * (isBraking ? 1.35 : 0.95)
+        ..strokeCap = StrokeCap.round
+        ..blendMode = BlendMode.plus,
+    );
+    // Pass 3: razor-sharp incandescent crimson-white core blade
+    canvas.drawLine(
+      lbL,
+      lbR,
+      Paint()
+        ..color = (isBraking
+                ? const Color(0xFFFFC2BA)
+                : const Color(0xE0FF8278))
+            .withValues(alpha: (isBraking ? 0.95 : 0.78) * glare)
+        ..strokeWidth = max(1.4, lbThick * 0.42)
+        ..strokeCap = StrokeCap.round
+        ..blendMode = BlendMode.plus,
+    );
+
+    // CHMSL glow at the top of the rear glass / roof spoiler
+    final chmsl = sp(0.5, _r1sChmslY);
+    final chmslHalf = dst.width * 0.022;
+    if (isBraking) {
+      canvas.drawLine(
+        chmsl.translate(-chmslHalf, 0),
+        chmsl.translate(chmslHalf, 0),
+        Paint()
+          ..color = const Color(0xFFFF2424).withValues(alpha: 0.80 * glare)
+          ..strokeWidth = max(4.0, dst.height * 0.030)
+          ..strokeCap = StrokeCap.round
+          ..blendMode = BlendMode.plus
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7),
+      );
+      canvas.drawLine(
+        chmsl.translate(-chmslHalf * 0.8, 0),
+        chmsl.translate(chmslHalf * 0.8, 0),
+        Paint()
+          ..color = const Color(0xFFFF9A90).withValues(alpha: 0.9 * glare)
+          ..strokeWidth = max(1.6, dst.height * 0.010)
+          ..strokeCap = StrokeCap.round
+          ..blendMode = BlendMode.plus,
+      );
+    }
+
+    // Animated amber turn-signal glow on lightbar outer corners + mirrors
+    if (blinkOn && (leftTurn || rightTurn)) {
+      void amber(Offset a, Offset b, double w) {
+        canvas.drawLine(
+          a,
+          b,
+          Paint()
+            ..color = const Color(0xFFFFA800).withValues(alpha: 0.85 * glare)
+            ..strokeWidth = w * 2.6
+            ..strokeCap = StrokeCap.round
+            ..blendMode = BlendMode.plus
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, w * 1.1),
+        );
+        canvas.drawLine(
+          a,
+          b,
+          Paint()
+            ..color = const Color(0xFFFFD666).withValues(alpha: 0.95 * glare)
+            ..strokeWidth = w
+            ..strokeCap = StrokeCap.round
+            ..blendMode = BlendMode.plus,
+        );
+      }
+
+      final corner = dst.width * 0.15;
+      if (leftTurn) {
+        amber(lbL, lbL.translate(corner, 0), lbThick);
+        final m = sp(_r1sMirrorLX, _r1sMirrorY);
+        amber(m.translate(-dst.width * 0.035, dst.height * 0.012),
+            m.translate(dst.width * 0.035, dst.height * 0.012), lbThick * 0.7);
+      }
+      if (rightTurn) {
+        amber(lbR.translate(-corner, 0), lbR, lbThick);
+        final m = sp(_r1sMirrorRX, _r1sMirrorY);
+        amber(m.translate(-dst.width * 0.035, dst.height * 0.012),
+            m.translate(dst.width * 0.035, dst.height * 0.012), lbThick * 0.7);
+      }
+    }
+
+    canvas.restore();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Smooth Curve & Rounded-Corner 3D Geometry Helpers
+  // ---------------------------------------------------------------------------
+
+  Path _roundedPoly(List<Offset> pts, double radius) {
+    final n = pts.length;
+    if (n < 3) return Path();
+    final path = Path();
+    for (int i = 0; i < n; i++) {
+      final prev = pts[(i - 1 + n) % n];
+      final curr = pts[i];
+      final next = pts[(i + 1) % n];
+      final v1 = prev - curr;
+      final v2 = next - curr;
+      final len1 = v1.distance;
+      final len2 = v2.distance;
+      if (len1 < 0.5 || len2 < 0.5) {
+        if (i == 0) {
+          path.moveTo(curr.dx, curr.dy);
+        } else {
+          path.lineTo(curr.dx, curr.dy);
+        }
+        continue;
+      }
+      final r = min(radius, min(len1, len2) * 0.35);
+      final pStart = curr + (v1 / len1) * r;
+      final pEnd = curr + (v2 / len2) * r;
+      if (i == 0) {
+        path.moveTo(pStart.dx, pStart.dy);
+      } else {
+        path.lineTo(pStart.dx, pStart.dy);
+      }
+      path.quadraticBezierTo(curr.dx, curr.dy, pEnd.dx, pEnd.dy);
+    }
+    path.close();
+    return path;
+  }
+
+  Path _smoothPolyline(List<Offset> pts) {
+    final path = Path();
+    if (pts.isEmpty) return path;
+    path.moveTo(pts.first.dx, pts.first.dy);
+    if (pts.length == 2) {
+      path.lineTo(pts[1].dx, pts[1].dy);
+      return path;
+    }
+    for (int i = 1; i < pts.length - 1; i++) {
+      final mid = Offset(
+        (pts[i].dx + pts[i + 1].dx) * 0.5,
+        (pts[i].dy + pts[i + 1].dy) * 0.5,
+      );
+      path.quadraticBezierTo(pts[i].dx, pts[i].dy, mid.dx, mid.dy);
+    }
+    path.lineTo(pts.last.dx, pts.last.dy);
+    return path;
+  }
+
+  Path _smoothClosedBand(List<Offset> left, List<Offset> right) {
+    final path = Path();
+    if (left.length < 2 || right.length < 2) return path;
+    path.moveTo(left.first.dx, left.first.dy);
+    for (int i = 1; i < left.length - 1; i++) {
+      final mid = Offset(
+        (left[i].dx + left[i + 1].dx) * 0.5,
+        (left[i].dy + left[i + 1].dy) * 0.5,
+      );
+      path.quadraticBezierTo(left[i].dx, left[i].dy, mid.dx, mid.dy);
+    }
+    path.lineTo(left.last.dx, left.last.dy);
+    path.lineTo(right.last.dx, right.last.dy);
+    for (int i = right.length - 2; i >= 1; i--) {
+      final mid = Offset(
+        (right[i].dx + right[i - 1].dx) * 0.5,
+        (right[i].dy + right[i - 1].dy) * 0.5,
+      );
+      path.quadraticBezierTo(right[i].dx, right[i].dy, mid.dx, mid.dy);
+    }
+    path.lineTo(right.first.dx, right.first.dy);
+    path.close();
+    return path;
   }
 
   // ---------------------------------------------------------------------------
@@ -2184,5 +2935,6 @@ class FsdVectorViewPainter extends CustomPainter {
       old._version != _version ||
       old.animPhase != animPhase ||
       old.nightStealth != nightStealth ||
-      old.bottomClearance != bottomClearance;
+      old.bottomClearance != bottomClearance ||
+      (old.sprites?.isReady ?? false) != _spritesReady;
 }

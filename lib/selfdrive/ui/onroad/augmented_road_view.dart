@@ -18,6 +18,7 @@ import 'package:opview/selfdrive/ui/onroad/alert_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_overlay.dart';
 import 'package:opview/selfdrive/ui/onroad/vector_view_painter.dart';
+import 'package:opview/selfdrive/ui/onroad/vehicle_sprites.dart';
 
 // -- border colors (augmented_road_view.py:23-27) --
 
@@ -77,6 +78,9 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
   @override
   void initState() {
     super.initState();
+    // Photorealistic vehicle sprites: decode once, repaint when ready.
+    VehicleSpriteAtlas.instance.addListener(_onSpritesReady);
+    VehicleSpriteAtlas.instance.ensureLoaded();
     if (widget.uxController != null && widget.vectorAnimPhase == null) {
       _vectorClock = AnimationController(
         vsync: this,
@@ -87,8 +91,13 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
 
   @override
   void dispose() {
+    VehicleSpriteAtlas.instance.removeListener(_onSpritesReady);
     _vectorClock?.dispose();
     super.dispose();
+  }
+
+  void _onSpritesReady() {
+    if (mounted) setState(() {});
   }
   // cached transform inputs — only recompute when these change
   List<double> _cachedRpyCalib = [];
@@ -264,6 +273,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
         key: const Key('fsd-vector-view'),
         size: Size(screenW, screenH),
         painter: FsdVectorViewPainter(
+          sprites: VehicleSpriteAtlas.instance,
           state: widget.uiState,
           animPhase: externalPhase,
           nightStealth: nightStealth,
@@ -277,6 +287,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
         key: const Key('fsd-vector-view'),
         size: Size(screenW, screenH),
         painter: FsdVectorViewPainter(
+          sprites: VehicleSpriteAtlas.instance,
           state: widget.uiState,
           animPhase: 0.0,
           nightStealth: nightStealth,
@@ -290,6 +301,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
         key: const Key('fsd-vector-view'),
         size: Size(screenW, screenH),
         painter: FsdVectorViewPainter(
+          sprites: VehicleSpriteAtlas.instance,
           state: widget.uiState,
           animPhase: clock.value,
           nightStealth: nightStealth,

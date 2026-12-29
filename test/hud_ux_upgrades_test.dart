@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -448,6 +449,50 @@ void main() {
       await tester.tap(find.byKey(const Key('exit-night-stealth')));
       await tester.pump();
       expect(find.byKey(const Key('quick-control-dock')), findsOneWidget);
+    });
+
+    test('FsdVectorViewPainter paints sculpted R1S, BSM lane glow, braking, blinkers, and all traffic archetypes cleanly', () {
+      const canvasSize = Size(1280, 800);
+      final st = UIState()
+        ..vEgo = 31.3
+        ..aEgo = -1.6
+        ..steeringAngleDeg = 18.0
+        ..lateralG = 0.24
+        ..leftBlindspot = true
+        ..rightBlindspot = true
+        ..leftBlinker = true
+        ..rightBlinker = false
+        ..status = UIStatus.engaged
+        ..activeScenario = 'highwayExit'
+        ..pathX = [0.0, 10.0, 25.0, 45.0, 70.0]
+        ..pathY = [0.0, 0.2, 0.9, 2.2, 4.0]
+        ..leadOne = {
+          'status': true,
+          'dRel': 26.0,
+          'yRel': 0.0,
+          'vRel': -2.2,
+          'type': 'suv',
+        }
+        ..trafficVehicles = [
+          {'dRel': 18.0, 'xOffset': -3.6, 'vRel': 0.5, 'type': 'sedan', 'tone': 'silver'},
+          {'dRel': 34.0, 'xOffset': 3.7, 'vRel': -1.8, 'type': 'pickup', 'tone': 'slate'},
+          {'dRel': 52.0, 'xOffset': 3.8, 'vRel': -0.4, 'type': 'semi', 'tone': 'white'},
+        ];
+      addTearDown(st.dispose);
+
+      for (final stealth in [false, true]) {
+        final recorder = PictureRecorder();
+        final canvas = Canvas(recorder);
+        final painter = FsdVectorViewPainter(
+          state: st,
+          animPhase: 0.05, // blinkOn = true
+          nightStealth: stealth,
+          bottomClearance: 180.0,
+        );
+        painter.paint(canvas, canvasSize);
+        final picture = recorder.endRecording();
+        picture.dispose();
+      }
     });
   });
 }
