@@ -38,6 +38,7 @@ class UIState extends ChangeNotifier {
   bool rightBlindspot = false;
   bool leftBlinker = false;
   bool rightBlinker = false;
+  bool brakePressed = false;
 
   // optional route identifier (for Flag Moment metadata)
   String routeName = '';
@@ -90,6 +91,14 @@ class UIState extends ChangeNotifier {
   Map<String, dynamic>? leadOne;
   Map<String, dynamic>? leadTwo;
   List<Map<String, dynamic>> trafficVehicles = [];
+
+  // Multi-lane surrounding vehicles (optional `liveTracks` message, or the
+  // `radarTracks` cereal service's `points`). Empty => fallback to leads.
+  List<Map<String, dynamic>> liveTracks = const [];
+
+  // Future Jetson YOLO sidecar detections (`jetlinkDetections`, or `objs`
+  // embedded in a liveTracks message). Normalized road-cam boxes.
+  List<YoloObject> yoloObjects = const [];
   String activeScenario = '';
 
   // longitudinalPlan
@@ -172,6 +181,9 @@ class UIState extends ChangeNotifier {
     if (data.containsKey('rightBlinker')) {
       rightBlinker = data['rightBlinker'] as bool? ?? false;
     }
+    if (data.containsKey('brakePressed')) {
+      brakePressed = parseBoolParam(data['brakePressed']) ?? false;
+    }
     // no notify — picked up on next modelV2
   }
 
@@ -240,6 +252,60 @@ class UIState extends ChangeNotifier {
   void applyRadarState(Map<String, dynamic> data) {
     leadOne = data['leadOne'] as Map<String, dynamic>?;
     leadTwo = data['leadTwo'] as Map<String, dynamic>?;
+    // no notify — picked up on next modelV2
+  }
+
+  /// Optional multi-lane tracks. Accepts a List of track maps, or a map with
+  /// a `tracks` / `points` list. Also picks up embedded YOLO `objs`.
+  void applyLiveTracks(dynamic payload) {
+    List? list;
+    if (payload is List) {
+      list = payload;
+    } else if (payload is Map) {
+      final t = payload['tracks'] ?? payload['points'];
+      if (t is List) list = t;
+      if (payload['objs'] is List) applyYoloObjects(payload);
+    }
+    if (list == null) {
+      liveTracks = const [];
+      return;
+    }
+    liveTracks = [
+      for (final e in list)
+        if (e is Map) Map<String, dynamic>.from(e),
+    ];
+    // no notify — picked up on next modelV2
+  }
+
+  /// `radarTracks` cereal service: Car.RadarData { points: [RadarPoint] }.
+  void applyRadarTracks(dynamic payload) {
+    if (payload is Map && payload['points'] is List) {
+      applyLiveTracks(payload['points']);
+    }
+  }
+
+  /// Future Jetson YOLO sidecar: `{objs: [{id, cls, conf, box: [x1,y1,x2,y2]}]}`
+  /// (normalized 0..1 road-cam coords). Also accepts a bare list.
+  void applyYoloObjects(dynamic payload) {
+    List? list;
+    if (payload is List) {
+      list = payload;
+    } else if (payload is Map) {
+      final o = payload['objs'] ?? payload['objects'] ?? payload['detections'];
+      if (o is List) list = o;
+    }
+    if (list == null) {
+      yoloObjects = const [];
+      return;
+    }
+    final out = <YoloObject>[];
+    for (var i = 0; i < list.length; i++) {
+      final e = list[i];
+      if (e is! Map) continue;
+      final obj = YoloObject.tryParse(Map<String, dynamic>.from(e), i);
+      if (obj != null) out.add(obj);
+    }
+    yoloObjects = out;
     // no notify — picked up on next modelV2
   }
 
@@ -392,4 +458,55 @@ class UIState extends ChangeNotifier {
     return 0;
   }
 
+}
+
+/// One detection from the optional Jetson YOLO sidecar.
+class YoloObject {
+  final int id;
+  final int cls;
+  final double conf;
+
+  /// Normalized [x1, y1, x2, y2] in road-camera coordinates (0..1).
+  final List<double> box;
+
+  const YoloObject({
+    required this.id,
+    required this.cls,
+    required this.conf,
+    required this.box,
+  });
+
+  static YoloObject? tryParse(Map<String, dynamic> m, int index) {
+    final rawBox = m['box'] ?? m['bbox'];
+    if (rawBox is! List || rawBox.length < 4) return null;
+    final box = <double>[];
+    for (var i = 0; i < 4; i++) {
+      final v = rawBox[i];
+      if (v is! num) return null;
+      box.add(v.toDouble());
+    }
+    final idRaw = m['id'] ?? m['trackId'];
+    final clsRaw = m['cls'] ?? m['class'] ?? m['label'];
+    var cls = 0;
+    if (clsRaw is num) {
+      cls = clsRaw.toInt();
+    } else if (clsRaw is String) {
+      cls = switch (clsRaw.trim().toLowerCase()) {
+        'sedan' || 'car' => 1,
+        'suv' => 2,
+        'pickup' || 'truck' => 3,
+        'semi' => 4,
+        'motorcycle' => 5,
+        'pedestrian' || 'person' => 6,
+        _ => 0,
+      };
+    }
+    final confRaw = m['conf'] ?? m['confidence'];
+    return YoloObject(
+      id: idRaw is num ? idRaw.toInt() : 5000 + index,
+      cls: cls,
+      conf: confRaw is num ? confRaw.toDouble() : 1.0,
+      box: box,
+    );
+  }
 }

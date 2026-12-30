@@ -165,13 +165,13 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
                   _videoLayer(),
                 ClipRect(
                   clipper: _ContentClipper(contentRect),
-                  child: CustomPaint(
-                    size: Size(screenW, screenH),
-                    painter: ModelRendererPainter(
-                      state: widget.uiState,
-                      carSpaceTransform: transform,
-                      contentRect: contentRect,
-                    ),
+                  child: CameraArModelLayer(
+                    state: widget.uiState,
+                    carSpaceTransform: transform,
+                    contentRect: contentRect,
+                    nightStealth: nightStealth,
+                    arMinimal: ux?.arMinimal ?? false,
+                    bottomInset: widget.uxBottomInset,
                   ),
                 ),
               ],

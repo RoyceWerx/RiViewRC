@@ -89,6 +89,19 @@ class _HudUxOverlayState extends State<HudUxOverlay> {
                           accent: const Color(0xFF3DDCFF),
                           onTap: ux.toggleVectorView,
                         ),
+                        if (!ux.vectorViewEnabled) ...[
+                          const SizedBox(width: 8),
+                          _MiniTogglePill(
+                            key: const Key('toggle-ar-density'),
+                            icon: ux.arMinimal
+                                ? Icons.layers_clear_rounded
+                                : Icons.layers_rounded,
+                            label: ux.arMinimal ? 'AR: Minimal' : 'AR: Full',
+                            active: !ux.arMinimal,
+                            accent: const Color(0xFF2DD4BF),
+                            onTap: ux.toggleArDensity,
+                          ),
+                        ],
                         const SizedBox(width: 8),
                         _MiniTogglePill(
                           key: const Key('toggle-telemetry-strip'),

@@ -55,6 +55,7 @@ class HudUxController extends ChangeNotifier {
   bool _quickDockOpen = false;
   bool _telemetryStripOpen = true;
   bool _curbMarginEnabled = false;
+  bool _arMinimal = false;
 
   NavTriggerMode _triggerMode = NavTriggerMode.blinkerConfirm;
   DrivingPersonality _personality = DrivingPersonality.standard;
@@ -83,6 +84,9 @@ class HudUxController extends ChangeNotifier {
   /// Optional 3D road-edge clearance overlay (off by default).
   bool get curbMarginEnabled => _curbMarginEnabled;
 
+  /// Camera-First AR density: false = Full, true = Minimal.
+  bool get arMinimal => _arMinimal;
+
   NavTriggerMode get triggerMode => _triggerMode;
   DrivingPersonality get personality => _personality;
   bool get speedLimitAssistPlus5 => _speedLimitAssistPlus5;
@@ -96,6 +100,7 @@ class HudUxController extends ChangeNotifier {
       _vectorViewEnabled = prefs.getBool('ux_vector_view') ?? _vectorViewEnabled;
       _telemetryStripOpen =
           prefs.getBool('ux_telemetry_strip') ?? _telemetryStripOpen;
+      _arMinimal = prefs.getBool('ux_ar_minimal') ?? _arMinimal;
       final tmIdx = prefs.getInt('ux_trigger_mode');
       if (tmIdx != null && tmIdx >= 0 && tmIdx < NavTriggerMode.values.length) {
         _triggerMode = NavTriggerMode.values[tmIdx];
@@ -155,6 +160,12 @@ class HudUxController extends ChangeNotifier {
     if (_quickDockOpen == open) return;
     _quickDockOpen = open;
     notifyListeners();
+  }
+
+  void toggleArDensity() {
+    _arMinimal = !_arMinimal;
+    notifyListeners();
+    _saveBool('ux_ar_minimal', _arMinimal);
   }
 
   void toggleCurbMargin() {

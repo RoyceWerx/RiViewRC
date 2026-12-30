@@ -55,7 +55,13 @@ class CerealAdapter implements TelemetryAdapter {
       final sanitized = raw.contains('NaN') ? raw.replaceAll(_nanRegex, 'null') : raw;
       final json = jsonDecode(sanitized) as Map<String, dynamic>;
       final type = json['type'] as String?;
-      final data = json['data'] as Map<String, dynamic>?;
+      final rawData = json['data'];
+      // liveTracks may arrive as a bare list of track maps.
+      if (type == 'liveTracks' && rawData is List) {
+        state.applyLiveTracks(rawData);
+        return false;
+      }
+      final data = rawData as Map<String, dynamic>?;
 
       if (type == null || data == null) return false;
 
@@ -86,6 +92,16 @@ class CerealAdapter implements TelemetryAdapter {
         return false;
       case 'radarState':
         state.applyRadarState(data);
+        return false;
+      case 'liveTracks':
+        state.applyLiveTracks(data);
+        return false;
+      case 'radarTracks':
+        state.applyRadarTracks(data);
+        return false;
+      case 'jetlinkDetections':
+      case 'yoloObjects':
+        state.applyYoloObjects(data);
         return false;
       case 'longitudinalPlan':
         state.applyLongitudinalPlan(data);

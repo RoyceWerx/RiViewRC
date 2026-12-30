@@ -24,6 +24,12 @@ const bridgeServicesOut = [
   'modelV2',
   'extrinsicsCalibration',
   'radarState',
+  // Multi-lane radar points (Car.RadarData.points) for Camera-First AR tracks.
+  // Real cereal service (cereal/services.py); RiView falls back to leadOne /
+  // leadTwo when it is absent or empty. Synthetic `liveTracks` and
+  // `jetlinkDetections` messages, if a future opview_slim sends them, are
+  // parsed by CerealAdapter and must NOT be requested here.
+  'radarTracks',
   'longitudinalPlan',
   'longitudinalPlanSP',
   'liveMapDataSP',

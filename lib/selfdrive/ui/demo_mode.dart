@@ -189,6 +189,8 @@ class _DemoModeScreenState extends State<DemoModeScreen>
     s.leftBlinker = false;
     s.rightBlinker = false;
     s.aEgo = 0.0;
+    s.brakePressed = false;
+    s.liveTracks = const [];
 
     s.navGuided.clear();
     s.navGuided.enabled = true;
@@ -215,6 +217,7 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         s.leftBlindspot = passD < 17.5;
         s.trafficVehicles = [
           {
+            'trackId': 201, // passing car, left lane
             'type': 'sedan',
             'dRel': passD,
             'xOffset': -3.75,
@@ -222,6 +225,7 @@ class _DemoModeScreenState extends State<DemoModeScreen>
             'tone': 'silver',
           },
           {
+            'trackId': 202, // adjacent-lane pickup, right lane
             'type': 'pickup',
             'dRel': 27.0 + sin(_scenarioT * 0.45) * 3.0,
             'xOffset': 3.85,
@@ -229,6 +233,7 @@ class _DemoModeScreenState extends State<DemoModeScreen>
             'tone': 'slate',
           },
           {
+            'trackId': 203,
             'type': 'semi',
             'dRel': 64.0,
             'xOffset': 3.95,
@@ -244,6 +249,7 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         cruiseMph = 45;
         curve = 0.55;
         s.aEgo = -1.4;
+        s.brakePressed = false;
         s.rightBlinker = true;
         s.leadOne = {
           'status': true,
@@ -351,8 +357,18 @@ class _DemoModeScreenState extends State<DemoModeScreen>
           'vRel': -1.5,
           'type': 'suv',
         };
+        final mergeU = ((_scenarioT % 8.0) / 8.0);
         s.trafficVehicles = [
           {
+            'trackId': 301, // merging car from the right adjacent lane
+            'type': 'suv',
+            'dRel': 18.0 + mergeU * 10.0,
+            'xOffset': 3.8 - mergeU * 1.6,
+            'vRel': -0.6,
+            'tone': 'silver',
+          },
+          {
+            'trackId': 302,
             'type': 'sedan',
             'dRel': 11.0,
             'xOffset': -3.7,
