@@ -17,7 +17,9 @@ import 'package:opview/selfdrive/ui/onroad/flagged_moments.dart';
 import 'package:opview/selfdrive/ui/onroad/adaptive_ar.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/services/nav_destination.dart';
 import 'package:opview/services/stereo_chimes.dart';
+import 'package:opview/services/tough_spots.dart';
 
 enum DemoScenario {
   highwayCruise,
@@ -26,6 +28,8 @@ enum DemoScenario {
   autoCountdown,
   highwayExit,
   roundabout,
+  parkRoute,
+  armedLaunch,
 }
 
 extension DemoScenarioLabel on DemoScenario {
@@ -36,6 +40,8 @@ extension DemoScenarioLabel on DemoScenario {
         DemoScenario.autoCountdown => 'Auto 1.7s Countdown',
         DemoScenario.highwayExit => 'Highway Exit',
         DemoScenario.roundabout => 'Roundabout',
+        DemoScenario.parkRoute => 'Park Route',
+        DemoScenario.armedLaunch => 'Armed Launch',
       };
 }
 
@@ -69,6 +75,18 @@ class _DemoModeScreenState extends State<DemoModeScreen>
   bool _parkReviewDemo = false;
   bool _calmHighwayDemo = false;
   bool _steerLagDemo = false;
+  int _launchObstacleMode = 0; // 0 Clear, 1 Pedestrian Ahead, 2 Vehicle Ahead
+  static const List<ToughSpot> _demoToughSpots = [
+    ToughSpot(
+      lat: 39.9784,
+      lon: -86.1180,
+      radiusM: 250.0,
+      severity: 'high',
+      label: 'US-31 Roundabout Apex',
+      overrides: 4,
+      rackLagEvents: 3,
+    ),
+  ];
   double _scenarioT = 0;
   int _latencyTick = 0;
   Duration _lastElapsed = Duration.zero;
@@ -207,6 +225,11 @@ class _DemoModeScreenState extends State<DemoModeScreen>
 
   void _cycleYoloFusion() {
     setState(() => _yoloFusionMode = (_yoloFusionMode + 1) % 3);
+    _applyScenario();
+  }
+
+  void _cycleLaunchObstacle() {
+    setState(() => _launchObstacleMode = (_launchObstacleMode + 1) % 3);
     _applyScenario();
   }
 
@@ -522,6 +545,13 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         s.navGuided.active = true;
         s.navGuided.maneuverKind = NavManeuverKind.exit;
         s.navGuided.maneuverDirection = NavManeuverDirection.right;
+        s.navGuided.maneuverDistance = 240.0;
+        s.navGuided.lanePrepActive = true;
+        s.navGuided.lanes = const [
+          NavLaneHint(directions: [NavLaneArrow.straight], active: false),
+          NavLaneHint(directions: [NavLaneArrow.straight], active: false),
+          NavLaneHint(directions: [NavLaneArrow.right], active: true),
+        ];
         s.navGuided.targetSpeedMs = _mphToMs(40);
       case DemoScenario.roundabout:
         speedMph = 22;
@@ -543,7 +573,52 @@ class _DemoModeScreenState extends State<DemoModeScreen>
         s.navGuided.active = true;
         s.navGuided.maneuverKind = NavManeuverKind.roundabout;
         s.navGuided.maneuverDirection = NavManeuverDirection.right;
+        s.navGuided.maneuverDistance = 120.0;
         s.navGuided.targetSpeedMs = _mphToMs(13);
+      case DemoScenario.parkRoute:
+        speedMph = 0;
+        cruiseMph = 45;
+        s.gearShifter = 'park';
+        s.aEgo = 0.0;
+        s.activeDestination ??= const NavDestination(
+          lat: 39.9784,
+          lon: -86.1180,
+          name: 'US-31 Roundabout Loop',
+          address: 'Carmel, IN',
+          etaMinutes: 14,
+          firstManeuver: 'Right onto US-31 N in 400 ft',
+        );
+      case DemoScenario.armedLaunch:
+        speedMph = 0;
+        cruiseMph = 45;
+        s.gearShifter = 'drive';
+        s.aEgo = 0.0;
+        s.activeDestination ??= const NavDestination(
+          lat: 39.9784,
+          lon: -86.1180,
+          name: 'US-31 Roundabout Loop',
+          address: 'Carmel, IN',
+          etaMinutes: 14,
+          firstManeuver: 'Proceed straight into intersection',
+        );
+        if (_launchObstacleMode == 1) {
+          s.applyYoloObjects({
+            'status': 'ok',
+            'det_ms': 14.2,
+            'hz': 20.0,
+            'objs': [
+              {'id': 91, 'cls': 6, 'conf': 0.88, 'box': [0.46, 0.48, 0.54, 0.72]},
+            ],
+          });
+        } else if (_launchObstacleMode == 2) {
+          s.leadOne = {
+            'status': true,
+            'dRel': 7.5,
+            'yRel': 0.1,
+            'vRel': 0.0,
+            'type': 'suv',
+          };
+        }
     }
 
     // Reflect Speed Limit Assist (+5) pill interactively on cruise speed
@@ -730,6 +805,7 @@ class _DemoModeScreenState extends State<DemoModeScreen>
               uxController: _uxController,
               uxSource: 'demo',
               scenarioLabel: _scenario.label,
+              toughSpots: _demoToughSpots,
               uxBottomInset: _barOpen ? 184 : 56,
               vectorAnimPhase: _clock.value,
               adaptiveArController: _adaptiveAr,
@@ -792,6 +868,8 @@ class _DemoModeScreenState extends State<DemoModeScreen>
                 parkReviewDemo: _parkReviewDemo,
                 onYoloFusion: _cycleYoloFusion,
                 onParkReviewDemo: _toggleParkReviewDemo,
+                launchObstacleMode: _launchObstacleMode,
+                onLaunchObstacle: _cycleLaunchObstacle,
                 calmHighwayDemo: _calmHighwayDemo,
                 steerLagDemo: _steerLagDemo,
                 onCalmHighwayDemo: _toggleCalmHighwayDemo,
@@ -829,6 +907,8 @@ class _ScenarioBar extends StatelessWidget {
   final bool parkReviewDemo;
   final VoidCallback onYoloFusion;
   final VoidCallback onParkReviewDemo;
+  final int launchObstacleMode;
+  final VoidCallback onLaunchObstacle;
   final bool calmHighwayDemo;
   final bool steerLagDemo;
   final VoidCallback onCalmHighwayDemo;
@@ -856,6 +936,8 @@ class _ScenarioBar extends StatelessWidget {
     required this.parkReviewDemo,
     required this.onYoloFusion,
     required this.onParkReviewDemo,
+    required this.launchObstacleMode,
+    required this.onLaunchObstacle,
     required this.calmHighwayDemo,
     required this.steerLagDemo,
     required this.onCalmHighwayDemo,

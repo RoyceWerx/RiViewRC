@@ -10,6 +10,7 @@
 import 'dart:math' as math;
 
 import 'package:opview/common/transformations.dart';
+import 'package:opview/selfdrive/ui/nav_guided.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 /// Critically-damped spring step (exact solution, stable for any dt).
@@ -112,6 +113,10 @@ class VectorSceneSnapshot {
   final List<SmoothedTrack> tracks;
   final List<YoloObject> yoloObjects;
   final Set<int> matchedYoloIndices;
+  /// Critically-damped 0..1 visibility for on-asphalt turn-lane AR arrows.
+  final double turnLaneAlpha;
+  /// Smooth 0..1 breathing pulse for the Armed Launch chevron at 0 mph.
+  final double armedLaunchPulse;
 
   const VectorSceneSnapshot({
     required this.vEgo,
@@ -125,6 +130,8 @@ class VectorSceneSnapshot {
     required this.tracks,
     this.yoloObjects = const [],
     this.matchedYoloIndices = const {},
+    this.turnLaneAlpha = 1.0,
+    this.armedLaunchPulse = 0.7,
   });
 }
 
@@ -463,6 +470,7 @@ class VectorSceneInterpolator {
   final _steer = _Spring(0);
   final _latG = _Spring(0);
   final _brake = _Spring(0);
+  final _turnLaneAlpha = _Spring(0);
   final _curv = _Spring(0);
 
   final Map<int, SmoothedTrack> _tracks = {};
@@ -490,6 +498,13 @@ class VectorSceneInterpolator {
     _steer.step(s.steeringAngleDeg, omega, dt);
     _latG.step(s.lateralG, omega, dt);
     _brake.step(brakeIntensityTarget(s), omega, dt);
+    final ng = s.navGuided;
+    final wantTurnLanes = ng.maneuverDistance > 0 &&
+        ng.maneuverDistance <= 400.0 &&
+        (ng.lanes.isNotEmpty ||
+            ng.lanePrepActive ||
+            (ng.enabled && ng.maneuverDirection != NavManeuverDirection.none));
+    _turnLaneAlpha.step(wantTurnLanes ? 1.0 : 0.0, 9.0, dt);
     _curv.step(_pathCurvature(s), omega * 0.8, dt);
 
     distanceTravelledM += math.max(0.0, _vEgo.x) * dt;

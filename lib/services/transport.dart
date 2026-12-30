@@ -27,6 +27,9 @@ abstract class Transport {
   /// Returns true if restart was initiated, false if a full reconnect is needed.
   Future<bool> restartIce() async => false;
 
+  /// Send a JSON text payload over the active WebRTC data channel (if open).
+  Future<bool> sendData(String payload) async => false;
+
   /// Query decoded video frame count from WebRTC inbound-rtp stats (null if unavailable).
   Future<int?> getDecodedVideoFrames() async => null;
 

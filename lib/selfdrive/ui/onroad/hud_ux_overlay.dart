@@ -13,7 +13,11 @@ import 'package:opview/selfdrive/ui/onroad/flagged_moments.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
+import 'package:opview/selfdrive/ui/onroad/nav_destination_bar.dart';
 import 'package:opview/selfdrive/ui/onroad/park_review_sheet.dart';
+import 'package:opview/selfdrive/ui/onroad/park_route_card.dart';
+import 'package:opview/services/nav_destination.dart';
+import 'package:opview/services/tough_spots.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/services/stereo_chimes.dart';
 
@@ -25,6 +29,8 @@ class HudUxOverlay extends StatefulWidget {
   final double bottomInset;
   final ValueListenable<double>? chromeOpacityNotifier;
   final VoidCallback? onChromeInteraction;
+  final Future<void> Function(NavDestination dest)? onSendNavDestination;
+  final List<ToughSpot>? toughSpots;
 
   const HudUxOverlay({
     super.key,
@@ -35,6 +41,8 @@ class HudUxOverlay extends StatefulWidget {
     this.bottomInset = 0,
     this.chromeOpacityNotifier,
     this.onChromeInteraction,
+    this.onSendNavDestination,
+    this.toughSpots,
   });
 
   @override
@@ -44,6 +52,7 @@ class HudUxOverlay extends StatefulWidget {
 class _HudUxOverlayState extends State<HudUxOverlay> {
   bool _drawerOpen = false;
   bool _parkReviewOpen = false;
+  bool _navSearchOpen = false;
 
   @override
   void initState() {
@@ -74,8 +83,11 @@ class _HudUxOverlayState extends State<HudUxOverlay> {
     );
     // Hard safety rule: if vEgo > 0.5 m/s while Park Review sheet is open,
     // immediately auto-dismiss with zero confirmation dialog.
-    if (_parkReviewOpen && widget.uiState.vEgo > 0.5 && mounted) {
-      setState(() => _parkReviewOpen = false);
+    if ((_parkReviewOpen || _navSearchOpen) && widget.uiState.vEgo > 0.5 && mounted) {
+      setState(() {
+        _parkReviewOpen = false;
+        _navSearchOpen = false;
+      });
     }
   }
 
@@ -89,6 +101,22 @@ class _HudUxOverlayState extends State<HudUxOverlay> {
   }
 
   void _closeParkReview() => setState(() => _parkReviewOpen = false);
+
+  void _openNavSearch() {
+    if (widget.uiState.vEgo > 0.5) return;
+    if (!widget.uxController.isParkedOrStandstill(widget.uiState)) return;
+    setState(() => _navSearchOpen = true);
+  }
+
+  void _closeNavSearch() => setState(() => _navSearchOpen = false);
+
+  Future<void> _submitDestination(NavDestination dest) async {
+    if (widget.onSendNavDestination != null) {
+      await widget.onSendNavDestination!(dest);
+    } else {
+      widget.uiState.setActiveDestination(dest);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -141,6 +169,19 @@ class _HudUxOverlayState extends State<HudUxOverlay> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                        if (widget.uiState.vEgo <= 0.5 &&
+                            ux.isParkedOrStandstill(widget.uiState)) ...[
+                          _MiniTogglePill(
+                            key: const Key('toggle-nav-destination'),
+                            icon: Icons.navigation_rounded,
+                            label: 'Dest',
+                            active: _navSearchOpen ||
+                                widget.uiState.activeDestination != null,
+                            accent: const Color(0xFF22D3EE),
+                            onTap: _openNavSearch,
+                          ),
+                          const SizedBox(width: 8),
+                        ],
                         _MiniTogglePill(
                           key: const Key('toggle-vector-view'),
                           icon: ux.vectorViewEnabled
@@ -224,6 +265,46 @@ class _HudUxOverlayState extends State<HudUxOverlay> {
                   ),
                 ),
               ),
+
+              // Park-only Route Preview Card (never shown when vEgo > 0.5 m/s)
+              if (!_navSearchOpen &&
+                  shouldShowParkRouteCard(
+                    widget.uiState,
+                    allowStandstillPreview:
+                        ux.isParkedOrStandstill(widget.uiState),
+                  ))
+                Positioned(
+                  left: 24,
+                  right: 24,
+                  bottom: widget.bottomInset + 84,
+                  child: Center(
+                    child: ParkRouteCard(
+                      uiState: widget.uiState,
+                      toughSpots: widget.toughSpots ?? ToughSpotStore.cached,
+                      allowStandstillPreview:
+                          ux.isParkedOrStandstill(widget.uiState),
+                      onChangeDestination: _openNavSearch,
+                      onClearDestination: widget.uiState.clearActiveDestination,
+                    ),
+                  ),
+                ),
+
+              // Park-only Destination Search Bar (auto-dismisses when vEgo > 0.5 m/s)
+              if (_navSearchOpen &&
+                  widget.uiState.vEgo <= 0.5 &&
+                  ux.isParkedOrStandstill(widget.uiState))
+                Positioned(
+                  left: 24,
+                  right: 24,
+                  top: 112,
+                  child: Center(
+                    child: NavDestinationBar(
+                      uiState: widget.uiState,
+                      onSubmitDestination: _submitDestination,
+                      onClose: _closeNavSearch,
+                    ),
+                  ),
+                ),
 
               // Park-only 1-tap Review Sheet (never shown when vEgo > 0.5 m/s)
               if (_parkReviewOpen &&

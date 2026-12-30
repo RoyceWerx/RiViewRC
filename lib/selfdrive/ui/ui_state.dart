@@ -6,6 +6,7 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
+import 'package:opview/services/nav_destination.dart';
 import 'package:opview/selfdrive/ui/onroad/ar_homography.dart';
 
 // -- constants --
@@ -194,6 +195,20 @@ class UIState extends ChangeNotifier {
   // nav-guided + jetlink (optional opview_slim objects from openpilotRC)
   // defaults keep stock EVPilot / upstream streams visually identical
   final NavGuidedState navGuided = NavGuidedState();
+
+  /// Active user-submitted or Google-Maps-shared destination (Park Preview & Armed Launch).
+  NavDestination? activeDestination;
+
+  void setActiveDestination(NavDestination? dest) {
+    activeDestination = dest;
+    notifyListeners();
+  }
+
+  void clearActiveDestination() {
+    if (activeDestination == null) return;
+    activeDestination = null;
+    notifyListeners();
+  }
   final JetlinkState jetlink = JetlinkState();
 
   // connection state — drives "Connecting..." overlay + screen wake lock
@@ -623,6 +638,43 @@ class UIState extends ChangeNotifier {
   void applyNavGuided(Map<String, dynamic>? data) {
     applyNavGuidedMap(navGuided, data);
     // no notify — picked up on next modelV2
+  }
+
+  /// Cereal navInstruction service (Rivian/Google Maps/Mapbox lanes & maneuver).
+  void applyNavInstruction(Map<String, dynamic>? data) {
+    if (data == null) return;
+    if (data.containsKey('lanes')) {
+      navGuided.lanes = parseNavLaneHints(data['lanes']);
+    }
+    final dist = (data['maneuverDistance'] as num?)?.toDouble();
+    if (dist != null && dist.isFinite && dist >= 0) {
+      if (navGuided.maneuverDistance <= 0 || !navGuided.active) {
+        navGuided.maneuverDistance = dist;
+      }
+    }
+    if (navGuided.maneuverDirection == NavManeuverDirection.none &&
+        data['maneuverModifier'] != null) {
+      navGuided.maneuverDirection =
+          parseManeuverDirection(data['maneuverModifier']);
+    }
+    if (navGuided.maneuverKind == NavManeuverKind.none &&
+        data['maneuverType'] != null) {
+      navGuided.maneuverKind = parseManeuverKind(data['maneuverType']);
+    }
+    final dest = activeDestination;
+    if (dest != null) {
+      final timeRem = (data['timeRemaining'] as num?)?.toDouble();
+      final primary = (data['maneuverPrimaryText'] as String?)?.trim();
+      final etaMin =
+          (timeRem != null && timeRem > 0) ? (timeRem / 60.0).ceil() : null;
+      if (etaMin != null || (primary != null && primary.isNotEmpty)) {
+        activeDestination = dest.copyWith(
+          etaMinutes: etaMin ?? dest.etaMinutes,
+          firstManeuver:
+              (primary != null && primary.isNotEmpty) ? primary : dest.firstManeuver,
+        );
+      }
+    }
   }
 
   /// Optional Jetlink / Springbock status from opview_slim.

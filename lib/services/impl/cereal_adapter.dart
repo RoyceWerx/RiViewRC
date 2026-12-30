@@ -115,6 +115,9 @@ class CerealAdapter implements TelemetryAdapter {
       case 'navGuided':
         state.applyNavGuided(data);
         return false;
+      case 'navInstruction':
+        state.applyNavInstruction(data);
+        return false;
       case 'jetlink':
         state.applyJetlink(data);
         return false;

@@ -10,6 +10,8 @@
 //      exponential backoff (0.5 s -> 1.0 s -> 2.0 s -> 4.0 s cap), zero modals.
 
 import 'dart:async';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
 import 'dart:io';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
@@ -118,6 +120,32 @@ class ConnectionManager {
 
   /// Query decoded video frame count from the active WebRTC transport.
   Future<int?> getDecodedVideoFrames() => _transport.getDecodedVideoFrames();
+
+  /// Send the locked opview setNavDestination JSON payload to comma four.
+  /// Tries the live WebRTC data channel first, then falls back to local Wi-Fi HTTP.
+  Future<bool> sendNavDestination(Map<String, dynamic> payload) async {
+    final encoded = jsonEncode(payload);
+    try {
+      final sentDc = await _transport.sendData(encoded);
+      if (sentDc) return true;
+    } catch (_) {}
+    final host = _host;
+    if (host == null || host.trim().isEmpty) return false;
+    for (final port in const [8082, 5001]) {
+      try {
+        final uri = Uri.parse('http://$host:$port/opview/nav');
+        final resp = await http
+            .post(
+              uri,
+              headers: const {'Content-Type': 'application/json'},
+              body: encoded,
+            )
+            .timeout(const Duration(milliseconds: 1500));
+        if (resp.statusCode >= 200 && resp.statusCode < 300) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
 
   /// update status line shown on the connecting overlay
   void _setStatus(String msg) {

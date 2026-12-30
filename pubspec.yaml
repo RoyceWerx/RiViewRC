@@ -24,5 +24,6 @@ flutter:
   uses-material-design: true
   assets:
     - assets/vehicles/
+    - assets/r1s_tough_spots.json
   shaders:
     - shaders/ar_path_ribbon.frag

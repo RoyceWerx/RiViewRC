@@ -97,6 +97,20 @@ class WebRTCClient {
     );
   }
 
+  /// Send a UTF-8 JSON message over the active data channel when open.
+  Future<bool> sendData(String payload) async {
+    final dc = _dataChannel;
+    if (dc == null || dc.state != RTCDataChannelState.RTCDataChannelOpen) {
+      return false;
+    }
+    try {
+      await dc.send(RTCDataChannelMessage(payload));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Trigger a silent WebRTC ICE restart on the active PeerConnection.
   Future<bool> restartIce() async {
     final pc = _pc;
