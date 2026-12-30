@@ -147,8 +147,69 @@ class RawTrack {
 
 double? _num(dynamic v) => v is num ? v.toDouble() : null;
 
+// -- stationary roadside clutter filter (adjacent-lane liveTracks/radarTracks) --
+//
+// Live R1S drives showed `radarTracks` delivering 8-21 points/frame, most of
+// them stationary roadside objects (poles, guardrails, mailboxes) with
+// vRel ~= -vEgo, 4-6 m to the side. Those must never become AR brackets.
+const double kOwnLaneHalfWidthM = 1.5;
+const double kAdjacentLaneMaxAbsYM = 6.0;
+const double kAdjacentMinDRelM = 2.0;
+const double kAdjacentMaxDRelM = 90.0;
+const double kStationaryGroundSpeedMs = 1.5;
+const double kClutterMinEgoSpeedMs = 3.0;
+
+/// jetlinkDetections integer classes that are vehicles:
+/// 1 sedan/car, 2 SUV, 3 pickup/truck, 4 semi, 5 motorcycle.
+/// 0 = unknown and 6 = pedestrian do not count as an explicit vehicle match.
+bool isJetlinkVehicleClass(int cls) => cls >= 1 && cls <= 5;
+
+/// True when a jetlinkDetections object with the same id as [trackId] carries
+/// an explicit vehicle class (same id association the interpolator uses for
+/// class labels).
+bool jetlinkVehicleMatchesTrack(UIState s, int trackId) {
+  for (final o in s.yoloObjects) {
+    if (o.id == trackId && isJetlinkVehicleClass(o.cls)) return true;
+  }
+  return false;
+}
+
+/// Stationary-clutter filter for one `liveTracks` / `radarTracks` point.
+///
+/// * Leads (`leadOne` / `leadTwo`, including stopped cars) are always kept.
+/// * Own-lane tracks (`|yRel| <= 1.5 m`) are always kept.
+/// * A track explicitly matched to a jetlinkDetections vehicle class is kept.
+/// * Otherwise an adjacent-lane track is dropped when it is outside the real
+///   adjacent lanes (`|yRel| > 6 m`, `dRel < 2 m` or `dRel > 90 m`), or when
+///   it is stationary over ground (`|vEgo + vRel| < 1.5 m/s`) while the ego
+///   car is moving (`vEgo > 3 m/s`). Oncoming traffic has `vEgo + vRel < -1.5`,
+///   so it stays visible.
+bool keepLiveTrack({
+  required double dRel,
+  required double yRel,
+  required double vRel,
+  required double vEgo,
+  required bool isLead,
+  required bool jetlinkVehicleMatch,
+}) {
+  if (isLead) return true;
+  if (yRel.abs() <= kOwnLaneHalfWidthM) return true;
+  if (jetlinkVehicleMatch) return true;
+  if (yRel.abs() > kAdjacentLaneMaxAbsYM) return false;
+  if (dRel < kAdjacentMinDRelM || dRel > kAdjacentMaxDRelM) return false;
+  if (vEgo > kClutterMinEgoSpeedMs &&
+      (vEgo + vRel).abs() < kStationaryGroundSpeedMs) {
+    return false;
+  }
+  return true;
+}
+
 /// Collect the surrounding-vehicle set for [s] with stable ids.
-List<RawTrack> collectRawTracks(UIState s) {
+///
+/// When [filteredOut] is given, ids of liveTracks points removed by the
+/// stationary-clutter filter are added to it so the interpolator can drop
+/// them immediately instead of fading them out as ghosts.
+List<RawTrack> collectRawTracks(UIState s, {Set<int>? filteredOut}) {
   final out = <RawTrack>[];
   final leadIds = <int>{};
   for (final lead in [s.leadOne, s.leadTwo]) {
@@ -172,13 +233,35 @@ List<RawTrack> collectRawTracks(UIState s) {
       final isLead = leadIds.contains(id) ||
           _matchesLead(s.leadOne, d, y) ||
           t['lead'] == true;
+      // Leads are protected from the clutter filter (leadTwo keeps its
+      // existing adjacent-bracket styling, so it is not re-flagged isLead).
+      final protectedLead = isLead ||
+          leadIds.contains(id) ||
+          _matchesLead(s.leadOne, d, y) ||
+          _matchesLead(s.leadTwo, d, y);
+      if (!keepLiveTrack(
+        dRel: d,
+        yRel: y,
+        vRel: v,
+        vEgo: s.vEgo,
+        isLead: protectedLead,
+        jetlinkVehicleMatch: jetlinkVehicleMatchesTrack(s, id),
+      )) {
+        filteredOut?.add(id);
+        i++;
+        continue;
+      }
       out.add(RawTrack(id, d, y, v, a, label, conf, isLead, stationary));
       i++;
     }
-    // Keep the radar lead visible even if the tracker list omitted it.
+    // Keep the radar leads visible even if the tracker list omitted them.
     final l1 = s.leadOne;
     if (l1 != null && l1['status'] == true && !out.any((t) => t.isLead == true)) {
       out.add(_leadRaw(l1, -1, true));
+    }
+    final l2 = s.leadTwo;
+    if (l2 != null && l2['status'] == true && !_leadPresent(out, l2)) {
+      out.add(_leadRaw(l2, -2, false));
     }
     return out;
   }
@@ -226,6 +309,18 @@ RawTrack _leadRaw(Map<String, dynamic> lead, int fallbackId, bool isLead) {
     isLead,
     false,
   );
+}
+
+/// True when [lead] is already represented in [out] (by radar track id or by
+/// a nearby position).
+bool _leadPresent(List<RawTrack> out, Map<String, dynamic> lead) {
+  final rid = lead['radarTrackId'];
+  final id = (rid is num && rid >= 0) ? rid.toInt() : null;
+  for (final t in out) {
+    if (id != null && t.id == id) return true;
+    if (_matchesLead(lead, t.dRel, t.yRel)) return true;
+  }
+  return false;
 }
 
 bool _matchesLead(Map<String, dynamic>? lead, double d, double y) {
@@ -320,7 +415,8 @@ class VectorSceneInterpolator {
     distanceTravelledM += math.max(0.0, _vEgo.x) * dt;
     if (distanceTravelledM > wrapM) distanceTravelledM -= wrapM;
 
-    final raw = collectRawTracks(s);
+    final filteredOut = <int>{};
+    final raw = collectRawTracks(s, filteredOut: filteredOut);
     for (final t in _tracks.values) {
       t.seen = false;
     }
@@ -372,6 +468,12 @@ class VectorSceneInterpolator {
     for (final o in s.yoloObjects) {
       final t = _tracks[o.id];
       if (t != null && t.seen) t.label = yoloClassName(o.cls);
+    }
+
+    // Clutter removed by the filter disappears at once (no fade-out ghost).
+    for (final id in filteredOut) {
+      final t = _tracks[id];
+      if (t != null && !t.seen) _tracks.remove(id);
     }
 
     final fadeStep = dt / fadeSeconds;
