@@ -1,6 +1,10 @@
 package org.dragonpilot.opview
 
 import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -13,11 +17,14 @@ import android.os.Looper
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity: FlutterActivity() {
     private val WAKE_LOCK_CHANNEL = "org.dragonpilot.opview/wake_lock"
     private val STEREO_CHIMES_CHANNEL = "org.dragonpilot.opview/stereo_chimes"
+    private val AMBIENT_LIGHT_CHANNEL = "org.dragonpilot.opview/ambient_light"
+    private var ambientLightListener: SensorEventListener? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeTrack: AudioTrack? = null
@@ -63,6 +70,41 @@ class MainActivity: FlutterActivity() {
             } else {
                 result.notImplemented()
             }
+        }
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, AMBIENT_LIGHT_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    stopAmbientLightSensor()
+                    val sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+                    val lightSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_LIGHT)
+                    if (sensorManager == null || lightSensor == null || events == null) {
+                        return
+                    }
+                    val listener = object : SensorEventListener {
+                        override fun onSensorChanged(event: SensorEvent?) {
+                            val lux = event?.values?.firstOrNull()?.toDouble() ?: return
+                            events.success(lux)
+                        }
+                        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+                    }
+                    ambientLightListener = listener
+                    sensorManager.registerListener(listener, lightSensor, SensorManager.SENSOR_DELAY_NORMAL)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    stopAmbientLightSensor()
+                }
+            })
+    }
+
+    private fun stopAmbientLightSensor() {
+        val listener = ambientLightListener ?: return
+        ambientLightListener = null
+        try {
+            val sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            sensorManager?.unregisterListener(listener)
+        } catch (_: Exception) {
         }
     }
 
@@ -161,6 +203,7 @@ class MainActivity: FlutterActivity() {
     }
 
     override fun onDestroy() {
+        stopAmbientLightSensor()
         stopActiveChime()
         super.onDestroy()
     }

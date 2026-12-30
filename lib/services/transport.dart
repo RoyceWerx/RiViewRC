@@ -1,9 +1,8 @@
-// Transport layer abstraction
-// Handles connection to the device
+// Transport interface — connection to openpilot
+// Implementations: WebRTCTransport (real), MockTransport (tests)
 
 import 'dart:async';
 
-/// Transport connection state
 enum TransportState {
   disconnected,
   connecting,
@@ -11,20 +10,25 @@ enum TransportState {
   failed,
 }
 
-/// Abstract transport interface
 abstract class Transport {
-  /// Stream of incoming data messages
+  /// Raw data messages from openpilot
   Stream<String> get dataStream;
 
-  /// Stream of connection state changes
+  /// Connection state changes
   Stream<TransportState> get stateStream;
 
-  /// Video renderer (if supported by transport)
-  /// Returns null if transport doesn't support video
+  /// Video renderer for displaying camera feed (platform-specific)
   dynamic get videoRenderer;
 
-  /// Connect to a host
+  /// Connect to openpilot at the given host
   Future<void> connect(String host, {String camera = 'road'});
+
+  /// Attempt a silent in-place ICE restart if supported by the transport.
+  /// Returns true if restart was initiated, false if a full reconnect is needed.
+  Future<bool> restartIce() async => false;
+
+  /// Query decoded video frame count from WebRTC inbound-rtp stats (null if unavailable).
+  Future<int?> getDecodedVideoFrames() async => null;
 
   /// Close current connection
   Future<void> close();

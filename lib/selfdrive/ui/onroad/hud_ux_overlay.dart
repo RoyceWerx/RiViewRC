@@ -1044,6 +1044,17 @@ class _QuickControlDock extends StatelessWidget {
                       onTap: ux.toggleAdaptiveAr,
                     ),
                     _DockPill(
+                      key: const Key('dock-auto-stealth'),
+                      icon: Icons.brightness_auto_rounded,
+                      title: 'Auto Stealth',
+                      value: ux.autoStealthEnabled
+                          ? (ux.manualStealthOverrideActive ? 'Manual' : 'On')
+                          : 'Off',
+                      active: ux.autoStealthEnabled && !ux.manualStealthOverrideActive,
+                      accent: const Color(0xFF818CF8),
+                      onTap: ux.toggleAutoStealth,
+                    ),
+                    _DockPill(
                       key: const Key('dock-curb-margin'),
                       icon: Icons.border_outer_rounded,
                       title: 'Curb Margin',

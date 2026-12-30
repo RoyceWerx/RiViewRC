@@ -11,7 +11,7 @@ const openpilotRcCerealServices = {
   'longitudinalPlan', 'gpsLocationExternal', 'gpsLocation', 'navInstruction',
   'navRoute', 'vehicleParameters', 'onroadEvents', 'narrowRoadCameraState',
   'driverMonitoringState', 'modelV2', 'selfdriveStateSP', 'longitudinalPlanSP',
-  'carControlSP', 'liveMapDataSP', 'radarTracks',
+  'carControlSP', 'liveMapDataSP', 'radarTracks', 'livePose',
 };
 
 void main() {

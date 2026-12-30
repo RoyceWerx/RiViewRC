@@ -3,6 +3,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/selfdrive/ui/onroad/ar_path_shader.dart';
 import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
 import 'package:opview/services/connection_manager.dart';
 import 'package:opview/selfdrive/ui/demo_mode.dart';
@@ -28,6 +29,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _uxController = HudUxController()..init();
     _connectionManager = ConnectionManager(_uiState);
     _connectionManager.start();
+    ArPathShaderCache.preload();
   }
 
   @override
@@ -68,6 +70,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
             videoRenderer: _connectionManager.videoRenderer,
             uxController: _uxController,
             uxSource: 'live',
+            decodedFramesProvider: _connectionManager.getDecodedVideoFrames,
             onDemoPressed: () {
               Navigator.of(context).push(
                 MaterialPageRoute<void>(

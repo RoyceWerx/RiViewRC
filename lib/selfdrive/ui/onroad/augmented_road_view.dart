@@ -7,12 +7,15 @@
 //   1. ClipRect -> ModelRenderer + HudRenderer + AlertRenderer
 //   2. EngagementBorder (on top of everything)
 
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:opview/common/transformations.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/selfdrive/ui/onroad/adaptive_ar.dart';
+import 'package:opview/selfdrive/ui/onroad/video_watchdog.dart';
+import 'package:opview/services/auto_stealth.dart';
 import 'package:opview/selfdrive/ui/onroad/model_renderer.dart';
 import 'package:opview/services/stereo_chimes.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_renderer.dart';
@@ -63,6 +66,12 @@ class AugmentedRoadView extends StatefulWidget {
   /// Optional external Stereo Chime engine (e.g. for Demo Mode previews or tests).
   final StereoChimeEngine? stereoChimeEngine;
 
+  /// Optional external Stale-Video AR Watchdog (Level 2 safety).
+  final VideoStaleWatchdog? videoWatchdog;
+
+  /// Optional async provider returning WebRTC inbound-rtp framesDecoded count.
+  final Future<int?> Function()? decodedFramesProvider;
+
   const AugmentedRoadView({
     super.key,
     required this.uiState,
@@ -76,6 +85,8 @@ class AugmentedRoadView extends StatefulWidget {
     this.vectorAnimPhase,
     this.adaptiveArController,
     this.stereoChimeEngine,
+    this.videoWatchdog,
+    this.decodedFramesProvider,
   });
 
   @override
@@ -87,18 +98,41 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
   AnimationController? _vectorClock;
   late final AdaptiveArController _ownAdaptiveAr;
   late final StereoChimeEngine _ownChimeEngine;
+  late final VideoStaleWatchdog _ownWatchdog;
+  final AmbientLightBridge _ambientLight = AmbientLightBridge();
+  Timer? _watchdogTimer;
+  Timer? _autoStealthTimer;
   final ValueNotifier<double> _chromeOpacity = ValueNotifier<double>(1.0);
+  double _cachedFocalScaled = 1141.5;
 
   AdaptiveArController get _adaptiveAr =>
       widget.adaptiveArController ?? _ownAdaptiveAr;
   StereoChimeEngine get _chimeEngine =>
       widget.stereoChimeEngine ?? _ownChimeEngine;
+  VideoStaleWatchdog get _watchdog =>
+      widget.videoWatchdog ?? _ownWatchdog;
+
+  static bool get _inWidgetTest => WidgetsBinding.instance.runtimeType
+      .toString()
+      .contains('TestWidgetsFlutterBinding');
 
   @override
   void initState() {
     super.initState();
     _ownAdaptiveAr = AdaptiveArController();
     _ownChimeEngine = StereoChimeEngine();
+    _ownWatchdog = VideoStaleWatchdog();
+    _watchdog.addListener(_onWatchdogChanged);
+    if (!_inWidgetTest) {
+      _startLiveWatchdogTimer();
+      if (widget.uxSource == 'live' && widget.uxController != null) {
+        _ambientLight.start(onReading: (_) => _evaluateAutoStealth());
+        _autoStealthTimer = Timer.periodic(
+          const Duration(seconds: 15),
+          (_) => _evaluateAutoStealth(),
+        );
+      }
+    }
     // Photorealistic vehicle sprites: decode once, repaint when ready.
     VehicleSpriteAtlas.instance.addListener(_onSpritesReady);
     VehicleSpriteAtlas.instance.ensureLoaded();
@@ -110,8 +144,53 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
     }
   }
 
+  void _onWatchdogChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _startLiveWatchdogTimer() {
+    _watchdogTimer?.cancel();
+    _watchdogTimer = Timer.periodic(const Duration(milliseconds: 200), (_) async {
+      final liveCam = widget.background == null &&
+          widget.uxSource == 'live' &&
+          widget.uiState.isConnected &&
+          widget.videoRenderer != null;
+      if (!liveCam) {
+        _watchdog.evaluate(liveCameraActive: false, hasCerealData: false);
+        return;
+      }
+      final provider = widget.decodedFramesProvider;
+      if (provider != null) {
+        final frames = await provider();
+        if (!mounted) return;
+        if (frames != null) {
+          _watchdog.reportDecodedFrameCount(frames);
+        }
+      }
+      _watchdog.evaluate(
+        liveCameraActive: liveCam,
+        hasCerealData: widget.uiState.pathX.isNotEmpty,
+      );
+    });
+  }
+
+  void _evaluateAutoStealth() {
+    final ux = widget.uxController;
+    if (ux == null || !mounted) return;
+    ux.evaluateAutoStealth(
+      lat: widget.uiState.gpsLatitude,
+      lon: widget.uiState.gpsLongitude,
+      ambientLux: _ambientLight.latestLux,
+    );
+  }
+
   @override
   void dispose() {
+    _watchdog.removeListener(_onWatchdogChanged);
+    _watchdogTimer?.cancel();
+    _autoStealthTimer?.cancel();
+    _ambientLight.stop();
+    _ownWatchdog.dispose();
     VehicleSpriteAtlas.instance.removeListener(_onSpritesReady);
     _vectorClock?.dispose();
     _chromeOpacity.dispose();
@@ -159,8 +238,18 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
         final scale = screenH / 1080.0;
         final borderSize = uiBorderSize * scale;
 
-        // recompute transform only when inputs change
-        final transform = _getTransform(screenW, screenH);
+        // recompute base transform when calibration changes, then apply
+        // per-frame timestamp-locked rotational homography when livePose is present.
+        final baseTransform = _getTransform(screenW, screenH);
+        final transform = widget.uiState.computeStabilizedTransform(
+          baseTransform,
+          focalScaled: _cachedFocalScaled,
+          screenW: screenW,
+          screenH: screenH,
+        );
+        final isVideoStale = _watchdog.videoStale &&
+            widget.uxSource == 'live' &&
+            widget.uiState.isConnected;
 
         // content rect (inside border)
         final contentRect = Rect.fromLTWH(
@@ -198,6 +287,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
                     stereoChimeEngine: _chimeEngine,
                     chromeOpacityNotifier: _chromeOpacity,
                     bottomInset: widget.uxBottomInset,
+                    videoStale: isVideoStale,
                   ),
                 ),
               ],
@@ -227,6 +317,17 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
                   ),
                 ),
               ),
+
+              // layer 1c: quiet Reconnecting… pill when stale-video watchdog suppresses AR
+              if (isVideoStale)
+                Positioned(
+                  bottom: borderSize + widget.uxBottomInset + 58,
+                  left: 0,
+                  right: 0,
+                  child: Center(
+                    child: _StaleVideoReconnectingPill(nightStealth: nightStealth),
+                  ),
+                ),
 
               // layer 2: engagement border — dimmed out in Night Stealth
               if (!nightStealth)
@@ -380,6 +481,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
     // video scale matches BoxFit.cover: use the larger ratio
     final videoScale = max(screenW / camW, screenH / camH);
     final focalScaled = intrinsic[0][0] * videoScale * zoom;
+    _cachedFocalScaled = focalScaled;
 
     // scaled intrinsic: positive focal for Flutter Canvas (Y-down)
     // stock openpilot uses -focal for OpenGL (Y-up), dashy uses -focal + canvas transform
@@ -477,3 +579,56 @@ class _EngagementBorderPainter extends CustomPainter {
     old.status != status || old.borderSize != borderSize;
 }
 
+
+/// Quiet, non-alarming slate pill shown when the Level 2 Stale-Video Watchdog
+/// suppresses live AR overlays (> 600 ms video stall).
+class _StaleVideoReconnectingPill extends StatelessWidget {
+  final bool nightStealth;
+
+  const _StaleVideoReconnectingPill({required this.nightStealth});
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = nightStealth
+        ? const Color(0x990D131D)
+        : const Color(0xCC162030);
+    final border = nightStealth
+        ? const Color(0x4464748B)
+        : const Color(0x7794A3B8);
+    final fg = nightStealth
+        ? const Color(0xAA94A3B8)
+        : const Color(0xE6CBD5E1);
+    return Container(
+      key: const Key('stale-video-reconnecting-pill'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: border, width: 1.0),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              color: fg,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            'Reconnecting…',
+            style: TextStyle(
+              color: fg,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.2,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
