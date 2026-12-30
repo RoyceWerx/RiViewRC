@@ -6,7 +6,7 @@
 // nav blinker-confirm is a separate upper banner so it never fights stock alerts.
 
 import 'package:flutter/material.dart';
-import 'package:opview/selfdrive/ui/nav_guided.dart';
+import 'package:opview/selfdrive/ui/onroad/intent_pill.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 // -- constants (alert_renderer.py:16-28) --
@@ -24,11 +24,6 @@ const _alertHeightSmall = 271.0;
 const _alertHeightMid = 420.0;
 
 // blinker-confirm banner (1080p reference) — sits under the speed header
-const _blinkerTop = 340.0;
-const _blinkerHeight = 88.0;
-const _blinkerFont = 36.0;
-const _blinkerFill = Color(0xE01A3A5C);
-const _blinkerBorder = Color(0xFF4FA3FF);
 
 // alert size enum values from cereal
 const _sizeNone = 0;
@@ -51,12 +46,20 @@ const _alertColors = {
 class AlertRenderer extends StatelessWidget {
   final UIState uiState;
   final double scale;
+  final bool nightStealth;
 
-  const AlertRenderer({super.key, required this.uiState, required this.scale});
+  const AlertRenderer({
+    super.key,
+    required this.uiState,
+    required this.scale,
+    this.nightStealth = false,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final showBlinker = navGuidedHudMode(uiState.navGuided) == NavGuidedHudMode.blinkerConfirm;
+    // One compact intent / hold-reason pill (8-level priority) replaces the
+    // old blinker-confirm banner and the HUD cue / route-status pills.
+    final showBlinker = resolveIntentPill(uiState).visible;
     // full-screen stock alerts own the surface — suppress the nav banner
     final stockFull = uiState.alertSize == _sizeFull;
 
@@ -73,38 +76,19 @@ class AlertRenderer extends StatelessWidget {
     );
   }
 
-  /// FSD-style blinker-confirm: "Signal ← to take turn · 120 m"
+  /// Compact Intent & Hold-Reason pill under the speed readout.
   Widget _blinkerConfirmBanner() {
-    final text = formatNavGuidedBlinkerConfirmCue(
-      uiState.navGuided,
-      isMetric: uiState.isMetric,
-    );
     final m = _alertMargin * scale;
-
     return Positioned(
       left: m,
       right: m,
-      top: _blinkerTop * scale,
-      height: _blinkerHeight * scale,
-      child: Container(
-        decoration: BoxDecoration(
-          color: _blinkerFill,
-          borderRadius: BorderRadius.circular(20 * scale),
-          border: Border.all(color: _blinkerBorder, width: 2.5 * scale),
-        ),
-        padding: EdgeInsets.symmetric(horizontal: 28 * scale),
-        alignment: Alignment.center,
-        child: Text(
-          text,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: _blinkerFont * scale,
-            fontWeight: FontWeight.w600,
-            height: 1.1,
-          ),
+      top: 292 * scale,
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: IntentPill(
+          uiState: uiState,
+          scale: scale,
+          nightStealth: nightStealth,
         ),
       ),
     );

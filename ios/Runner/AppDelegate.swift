@@ -2,18 +2,24 @@ import Flutter
 import UIKit
 
 @main
-@objc class AppDelegate: FlutterAppDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    GeneratedPluginRegistrant.register(with: self)
+    // start with screen on (matches Android FLAG_KEEP_SCREEN_ON in onCreate)
+    UIApplication.shared.isIdleTimerDisabled = true
+
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
     // wake lock: toggle idle timer via platform channel
-    let controller = window?.rootViewController as! FlutterViewController
     let channel = FlutterMethodChannel(
       name: "org.dragonpilot.opview/wake_lock",
-      binaryMessenger: controller.binaryMessenger)
+      binaryMessenger: engineBridge.applicationRegistrar.messenger())
     channel.setMethodCallHandler { (call, result) in
       if call.method == "setKeepScreenOn" {
         let enabled = (call.arguments as? Bool) ?? true
@@ -23,10 +29,5 @@ import UIKit
         result(FlutterMethodNotImplemented)
       }
     }
-
-    // start with screen on (matches Android FLAG_KEEP_SCREEN_ON in onCreate)
-    UIApplication.shared.isIdleTimerDisabled = true
-
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 }

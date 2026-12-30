@@ -31,6 +31,33 @@ class UIState extends ChangeNotifier {
   double vEgoCluster = 0.0;
   double vCruiseCluster = 0.0;
   bool vEgoClusterSeen = false;
+  double steeringAngleDeg = 0.0;
+  double aEgo = 0.0;
+  double lateralG = 0.0;
+  bool leftBlindspot = false;
+  bool rightBlindspot = false;
+  bool leftBlinker = false;
+  bool rightBlinker = false;
+  bool brakePressed = false;
+  String gearShifter = '';
+  bool standstill = false;
+  bool steeringPressed = false;
+  bool longActive = false;
+
+  // optional route identifier (for Flag Moment metadata)
+  String routeName = '';
+
+  // rolling Jetlink inference latency samples (ms) for telemetry sparkline
+  final List<double> jetlinkLatencyHistory = [];
+  static const int maxJetlinkHistory = 24;
+
+  void recordJetlinkLatency(double ms) {
+    if (ms <= 0) return;
+    jetlinkLatencyHistory.add(ms);
+    if (jetlinkLatencyHistory.length > maxJetlinkHistory) {
+      jetlinkLatencyHistory.removeAt(0);
+    }
+  }
 
   // selfdriveState
   bool enabled = false;
@@ -67,6 +94,45 @@ class UIState extends ChangeNotifier {
   // radarState
   Map<String, dynamic>? leadOne;
   Map<String, dynamic>? leadTwo;
+  List<Map<String, dynamic>> trafficVehicles = [];
+
+  // Multi-lane surrounding vehicles (optional `liveTracks` message, or the
+  // `radarTracks` cereal service's `points`). Empty => fallback to leads.
+  List<Map<String, dynamic>> liveTracks = const [];
+
+  /// True when [liveTracks] came from the radarTracks cereal service, whose
+  /// dRel is in the radar frame (needs kRadarToCamera).
+  bool liveTracksFromRadar = false;
+
+  // Future Jetson YOLO sidecar detections (`jetlinkDetections`, or `objs`
+  // embedded in a liveTracks message). Normalized road-cam boxes.
+  List<YoloObject> yoloObjects = const [];
+  String yoloStatus = '';
+  double yoloDetMs = 0.0;
+  double yoloHz = 0.0;
+  int yoloPayloadTsMs = 0;
+  int yoloReceivedAtMs = 0;
+  double yoloTempC = 0.0;
+  String activeScenario = '';
+
+  /// True when YOLO detections arrived within [maxAgeMs] (default 600 ms).
+  bool isYoloFresh({int? nowMs, int maxAgeMs = 600}) {
+    if (yoloObjects.isEmpty || yoloReceivedAtMs <= 0) return false;
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    return (now - yoloReceivedAtMs) <= maxAgeMs;
+  }
+
+  /// Jetlink p95 latency in ms (explicit telemetry p95, else computed from
+  /// rolling latency samples, else current frameTimeMs).
+  double get jetlinkP95Ms {
+    if (jetlink.p95Ms > 0) return jetlink.p95Ms;
+    if (jetlinkLatencyHistory.isNotEmpty) {
+      final sorted = [...jetlinkLatencyHistory]..sort();
+      final idx = ((sorted.length - 1) * 0.95).ceil().clamp(0, sorted.length - 1);
+      return sorted[idx];
+    }
+    return jetlink.frameTimeMs;
+  }
 
   // longitudinalPlan
   bool allowThrottle = true;
@@ -79,8 +145,9 @@ class UIState extends ChangeNotifier {
   String deviceType = '';
   String sensor = '';
 
-  // is_metric (default true, like stock)
-  bool isMetric = true;
+  // is_metric. RiViewRC defaults to mph (Royce's US R1S); the comma's own
+  // IsMetric setting overrides this when opviewParams arrives.
+  bool isMetric = false;
 
   // active camera: 'road' or 'wideRoad' (switches on experimental mode)
   String streamType = 'road';
@@ -124,6 +191,59 @@ class UIState extends ChangeNotifier {
     vEgoCluster = (data['vEgoCluster'] as num?)?.toDouble() ?? 0.0;
     vCruiseCluster = (data['vCruiseCluster'] as num?)?.toDouble() ?? 0.0;
     if (!vEgoClusterSeen && vEgoCluster != 0.0) vEgoClusterSeen = true;
+    steeringAngleDeg = (data['steeringAngleDeg'] as num?)?.toDouble() ?? steeringAngleDeg;
+    aEgo = (data['aEgo'] as num?)?.toDouble() ?? aEgo;
+    if (data.containsKey('aEgoLat') && data['aEgoLat'] is num) {
+      lateralG = ((data['aEgoLat'] as num).toDouble()) / 9.80665;
+    } else if (data.containsKey('steeringAngleDeg')) {
+      // Estimate lateral G for R1S (3.45m wheelbase, ~14.5:1 steering ratio)
+      final steerRad = steeringAngleDeg * 3.141592653589793 / 180.0;
+      final wheelRad = steerRad / 14.5;
+      final aLat = (vEgo * vEgo * wheelRad) / 3.45;
+      lateralG = (aLat / 9.80665).clamp(-1.2, 1.2);
+    }
+    if (data.containsKey('leftBlindspot')) {
+      leftBlindspot = data['leftBlindspot'] as bool? ?? false;
+    }
+    if (data.containsKey('rightBlindspot')) {
+      rightBlindspot = data['rightBlindspot'] as bool? ?? false;
+    }
+    if (data.containsKey('leftBlinker')) {
+      leftBlinker = data['leftBlinker'] as bool? ?? false;
+    }
+    if (data.containsKey('rightBlinker')) {
+      rightBlinker = data['rightBlinker'] as bool? ?? false;
+    }
+    if (data.containsKey('brakePressed')) {
+      brakePressed = parseBoolParam(data['brakePressed']) ?? false;
+    }
+    if (data.containsKey('gearShifter')) {
+      final g = data['gearShifter'];
+      if (g is String) {
+        gearShifter = g.trim().toLowerCase();
+      } else if (g is num) {
+        gearShifter = switch (g.toInt()) {
+          1 => 'park',
+          2 => 'drive',
+          3 => 'neutral',
+          4 => 'reverse',
+          _ => '',
+        };
+      }
+    }
+    if (data.containsKey('standstill')) {
+      standstill = parseBoolParam(data['standstill']) ?? false;
+    }
+    if (data.containsKey('steeringPressed')) {
+      steeringPressed = parseBoolParam(data['steeringPressed']) ?? false;
+    }
+    // no notify — picked up on next modelV2
+  }
+
+  void applyCarControl(Map<String, dynamic> data) {
+    if (data.containsKey('longActive')) {
+      longActive = parseBoolParam(data['longActive']) ?? longActive;
+    }
     // no notify — picked up on next modelV2
   }
 
@@ -195,8 +315,82 @@ class UIState extends ChangeNotifier {
     // no notify — picked up on next modelV2
   }
 
+  /// Optional multi-lane tracks. Accepts a List of track maps, or a map with
+  /// a `tracks` / `points` list. Also picks up embedded YOLO `objs`.
+  void applyLiveTracks(dynamic payload) {
+    liveTracksFromRadar = false;
+    List? list;
+    if (payload is List) {
+      list = payload;
+    } else if (payload is Map) {
+      final t = payload['tracks'] ?? payload['points'];
+      if (t is List) list = t;
+      if (payload['objs'] is List) applyYoloObjects(payload);
+    }
+    if (list == null) {
+      liveTracks = const [];
+      return;
+    }
+    liveTracks = [
+      for (final e in list)
+        if (e is Map) Map<String, dynamic>.from(e),
+    ];
+    // no notify — picked up on next modelV2
+  }
+
+  /// `radarTracks` cereal service: Car.RadarData { points: [RadarPoint] }.
+  void applyRadarTracks(dynamic payload) {
+    if (payload is Map && payload['points'] is List) {
+      applyLiveTracks(payload['points']);
+      liveTracksFromRadar = true;
+    }
+  }
+
+  /// Future Jetson YOLO sidecar: `{v, ts_ms, hz, status, det_ms, objs: [{id, cls, conf, box: [x1,y1,x2,y2]}]}`
+  /// (normalized 0..1 road-cam coords). Also accepts a bare list.
+  void applyYoloObjects(dynamic payload, {int? nowMs}) {
+    List? list;
+    if (payload is List) {
+      list = payload;
+      yoloStatus = list.isNotEmpty ? 'ok' : '';
+    } else if (payload is Map) {
+      final st = payload['status'];
+      if (st is String) yoloStatus = st.trim().toLowerCase();
+      final det = payload['det_ms'] ?? payload['detMs'];
+      if (det is num) yoloDetMs = det.toDouble();
+      final hz = payload['hz'];
+      if (hz is num) yoloHz = hz.toDouble();
+      final ts = payload['ts_ms'] ?? payload['tsMs'];
+      if (ts is num) yoloPayloadTsMs = ts.toInt();
+      final tc = payload['temp_c'] ?? payload['tempC'];
+      if (tc is num) yoloTempC = tc.toDouble();
+      final o = payload['objs'] ?? payload['objects'] ?? payload['detections'];
+      if (o is List) list = o;
+    }
+    if (list == null) {
+      yoloObjects = const [];
+      yoloReceivedAtMs = 0;
+      return;
+    }
+    final out = <YoloObject>[];
+    for (var i = 0; i < list.length; i++) {
+      final e = list[i];
+      if (e is! Map) continue;
+      final obj = YoloObject.tryParse(Map<String, dynamic>.from(e), i);
+      if (obj != null) out.add(obj);
+    }
+    yoloObjects = out;
+    yoloReceivedAtMs = out.isNotEmpty
+        ? (nowMs ?? DateTime.now().millisecondsSinceEpoch)
+        : 0;
+    // no notify — picked up on next modelV2
+  }
+
   void applyLongitudinalPlan(Map<String, dynamic> data) {
     allowThrottle = data['allowThrottle'] as bool? ?? true;
+    if (data.containsKey('longActive')) {
+      longActive = parseBoolParam(data['longActive']) ?? longActive;
+    }
     // no notify — picked up on next modelV2
   }
 
@@ -225,18 +419,47 @@ class UIState extends ChangeNotifier {
   /// Optional Jetlink / Springbock status from opview_slim.
   void applyJetlink(Map<String, dynamic>? data) {
     applyJetlinkMap(jetlink, data);
+    if (jetlink.present && jetlink.frameTimeMs > 0) {
+      recordJetlinkLatency(jetlink.frameTimeMs);
+    }
     // no notify — picked up on next modelV2
   }
 
   void applyDeviceState(Map<String, dynamic> data) {
     deviceType = data['deviceType'] as String? ?? '';
     started = data['started'] as bool? ?? started;
+    final route = data['route'] as String?;
+    if (route != null && route.isNotEmpty) {
+      routeName = route;
+    }
     // no notify — picked up on next modelV2
   }
 
   void applyRoadCameraState(Map<String, dynamic> data) {
     sensor = data['sensor'] as String? ?? '';
     // no notify — picked up on next modelV2
+  }
+
+  /// Synthetic opview_slim `opviewParams` message (sent ~1 Hz when the comma
+  /// has OpviewEnabled). Carries the comma's `IsMetric` setting.
+  void applyOpviewParams(Map<String, dynamic> data) {
+    final metric = parseBoolParam(data['IsMetric']);
+    if (metric != null) {
+      isMetric = metric;
+    }
+    // no notify — picked up on next modelV2
+  }
+
+  /// Accept bool, 0/1, or "0"/"1"/"true"/"false" param encodings.
+  static bool? parseBoolParam(dynamic v) {
+    if (v is bool) return v;
+    if (v is num) return v != 0;
+    if (v is String) {
+      final s = v.trim().toLowerCase();
+      if (s == '1' || s == 'true') return true;
+      if (s == '0' || s == 'false') return false;
+    }
+    return null;
   }
 
   // -- derived values --
@@ -315,4 +538,55 @@ class UIState extends ChangeNotifier {
     return 0;
   }
 
+}
+
+/// One detection from the optional Jetson YOLO sidecar.
+class YoloObject {
+  final int id;
+  final int cls;
+  final double conf;
+
+  /// Normalized [x1, y1, x2, y2] in road-camera coordinates (0..1).
+  final List<double> box;
+
+  const YoloObject({
+    required this.id,
+    required this.cls,
+    required this.conf,
+    required this.box,
+  });
+
+  static YoloObject? tryParse(Map<String, dynamic> m, int index) {
+    final rawBox = m['box'] ?? m['bbox'];
+    if (rawBox is! List || rawBox.length < 4) return null;
+    final box = <double>[];
+    for (var i = 0; i < 4; i++) {
+      final v = rawBox[i];
+      if (v is! num) return null;
+      box.add(v.toDouble());
+    }
+    final idRaw = m['id'] ?? m['trackId'];
+    final clsRaw = m['cls'] ?? m['class'] ?? m['label'];
+    var cls = 0;
+    if (clsRaw is num) {
+      cls = clsRaw.toInt();
+    } else if (clsRaw is String) {
+      cls = switch (clsRaw.trim().toLowerCase()) {
+        'sedan' || 'car' => 1,
+        'suv' => 2,
+        'pickup' || 'truck' => 3,
+        'semi' => 4,
+        'motorcycle' => 5,
+        'pedestrian' || 'person' => 6,
+        _ => 0,
+      };
+    }
+    final confRaw = m['conf'] ?? m['confidence'];
+    return YoloObject(
+      id: idRaw is num ? idRaw.toInt() : 5000 + index,
+      cls: cls,
+      conf: confRaw is num ? confRaw.toDouble() : 1.0,
+      box: box,
+    );
+  }
 }

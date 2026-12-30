@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:bonsoir/bonsoir.dart';
 import 'package:opview/services/discovery.dart';
+import 'package:opview/services/host_address.dart';
 
 // bonsoir expects NO trailing dot
 const _serviceType = '_ssh._tcp';
@@ -33,19 +34,7 @@ class MdnsDiscovery implements Discovery {
           debugPrint('[opview] found service: ${service.name}, resolving...');
           service.resolve(_discovery!.serviceResolver);
         } else if (event is BonsoirDiscoveryServiceResolvedEvent) {
-          final service = event.service;
-          if (!service.name.startsWith(_servicePrefix)) return;
-
-          final host = service.host;
-          if (host == null || host.isEmpty) return;
-
-          debugPrint('[opview] resolved: ${service.name} → $host:${service.port}');
-          final device = DiscoveredDevice(
-            displayName: _extractDisplayName(service.name, host),
-            host: host,
-            deviceId: _extractDeviceId(service.name),
-          );
-          _devicesController.add(device);
+          _onResolved(event.service);
         }
       });
 
@@ -54,6 +43,33 @@ class MdnsDiscovery implements Discovery {
     } catch (e) {
       debugPrint('[opview] discovery failed to start: $e');
     }
+  }
+
+
+  /// Resolve the connect host, preferring IPv4 over an IPv6 link-local literal.
+  Future<void> _onResolved(BonsoirService service) async {
+    if (!service.name.startsWith(_servicePrefix)) return;
+
+    final rawHost = service.host;
+    if (rawHost == null || rawHost.isEmpty) return;
+
+    final host = await selectConnectHost(
+      resolvedHost: rawHost,
+      serviceName: service.name,
+    );
+    if (host == null || host.isEmpty) {
+      debugPrint('[opview] resolved ${service.name} → $rawHost, no usable IPv4/.local host, skipping');
+      return;
+    }
+    if (_devicesController.isClosed) return;
+
+    debugPrint('[opview] resolved: ${service.name} → $rawHost:${service.port} (connect host $host)');
+    final device = DiscoveredDevice(
+      displayName: _extractDisplayName(service.name, host),
+      host: host,
+      deviceId: _extractDeviceId(service.name),
+    );
+    _devicesController.add(device);
   }
 
   @override

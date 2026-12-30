@@ -7,7 +7,6 @@
 //   1. ClipRect -> ModelRenderer + HudRenderer + AlertRenderer
 //   2. EngagementBorder (on top of everything)
 
-import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -16,6 +15,11 @@ import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/selfdrive/ui/onroad/model_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/alert_renderer.dart';
+import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
+import 'package:opview/selfdrive/ui/onroad/hud_ux_overlay.dart';
+import 'package:opview/selfdrive/ui/onroad/vector_view_painter.dart';
+import 'package:opview/selfdrive/ui/onroad/vehicle_sprites.dart';
+import 'package:opview/selfdrive/ui/onroad/connect_overlay.dart';
 
 // -- border colors (augmented_road_view.py:23-27) --
 
@@ -29,17 +33,73 @@ class AugmentedRoadView extends StatefulWidget {
   final UIState uiState;
   final RTCVideoRenderer? videoRenderer;
 
+  /// Optional backdrop drawn instead of the camera feed (Demo Mode night road).
+  final Widget? background;
+
+  /// When set, the connecting overlay offers "Try Interactive Demo".
+  final VoidCallback? onDemoPressed;
+
+  /// Optional UX controller enabling 3D Vector View, Night Stealth, Quick Dock,
+  /// Telemetry Strip, and Flag Moment bookmarks.
+  final HudUxController? uxController;
+
+  /// Source label for Flag Moment metadata ('live' or 'demo').
+  final String uxSource;
+
+  /// Optional scenario label for Flag Moment metadata in Demo Mode.
+  final String scenarioLabel;
+
+  /// Optional bottom inset for Quick-Control Dock (e.g. above Demo scenario bar).
+  final double uxBottomInset;
+
+  /// Optional animation phase (0..1) for 3D Vector View when externally driven.
+  final double? vectorAnimPhase;
+
   const AugmentedRoadView({
     super.key,
     required this.uiState,
     this.videoRenderer,
+    this.background,
+    this.onDemoPressed,
+    this.uxController,
+    this.uxSource = 'live',
+    this.scenarioLabel = '',
+    this.uxBottomInset = 0,
+    this.vectorAnimPhase,
   });
 
   @override
   State<AugmentedRoadView> createState() => _AugmentedRoadViewState();
 }
 
-class _AugmentedRoadViewState extends State<AugmentedRoadView> {
+class _AugmentedRoadViewState extends State<AugmentedRoadView>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _vectorClock;
+
+  @override
+  void initState() {
+    super.initState();
+    // Photorealistic vehicle sprites: decode once, repaint when ready.
+    VehicleSpriteAtlas.instance.addListener(_onSpritesReady);
+    VehicleSpriteAtlas.instance.ensureLoaded();
+    if (widget.uxController != null && widget.vectorAnimPhase == null) {
+      _vectorClock = AnimationController(
+        vsync: this,
+        duration: const Duration(seconds: 6),
+      )..repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    VehicleSpriteAtlas.instance.removeListener(_onSpritesReady);
+    _vectorClock?.dispose();
+    super.dispose();
+  }
+
+  void _onSpritesReady() {
+    if (mounted) setState(() {});
+  }
   // cached transform inputs — only recompute when these change
   List<double> _cachedRpyCalib = [];
   List<double> _cachedWideFromDeviceEuler = [];
@@ -55,6 +115,21 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
 
   @override
   Widget build(BuildContext context) {
+    final ux = widget.uxController;
+    if (ux != null) {
+      return ListenableBuilder(
+        listenable: ux,
+        builder: (context, _) => _buildBody(context),
+      );
+    }
+    return _buildBody(context);
+  }
+
+  Widget _buildBody(BuildContext context) {
+    final ux = widget.uxController;
+    final vectorMode = ux?.vectorViewEnabled ?? false;
+    final nightStealth = ux?.nightStealthEnabled ?? false;
+
     return Scaffold(
       backgroundColor: Colors.black,
       body: LayoutBuilder(builder: (context, constraints) {
@@ -77,19 +152,29 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // layer 0 + 1a: video + model overlay
-              _videoLayer(),
-              ClipRect(
-                clipper: _ContentClipper(contentRect),
-                child: CustomPaint(
-                  size: Size(screenW, screenH),
-                  painter: ModelRendererPainter(
+              // layer 0 + 1a: video/3D vector view + model overlay
+              if (vectorMode)
+                _vectorViewLayer(screenW, screenH, nightStealth)
+              else ...[
+                if (nightStealth)
+                  const ColoredBox(
+                    key: Key('night-stealth-backdrop'),
+                    color: Color(0xFF000000),
+                  )
+                else
+                  _videoLayer(),
+                ClipRect(
+                  clipper: _ContentClipper(contentRect),
+                  child: CameraArModelLayer(
                     state: widget.uiState,
                     carSpaceTransform: transform,
                     contentRect: contentRect,
+                    nightStealth: nightStealth,
+                    arMinimal: ux?.arMinimal ?? false,
+                    bottomInset: widget.uxBottomInset,
                   ),
                 ),
-              ),
+              ],
 
               // layer 1b: HUD + alerts — always visible
               // RepaintBoundary isolates widget rebuilds from the video/model layer
@@ -100,53 +185,49 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        HudRenderer(uiState: widget.uiState, scale: scale),
-                        AlertRenderer(uiState: widget.uiState, scale: scale),
+                        HudRenderer(
+                          uiState: widget.uiState,
+                          scale: scale,
+                          nightStealth: nightStealth,
+                          hideJetlinkPill: ux != null && ux.telemetryStripOpen,
+                        ),
+                        AlertRenderer(
+                          uiState: widget.uiState,
+                          scale: scale,
+                          nightStealth: nightStealth,
+                        ),
                       ],
                     ),
                   ),
                 ),
               ),
 
-              // layer 2: engagement border — always visible
-              CustomPaint(
-                size: Size(screenW, screenH),
-                painter: _EngagementBorderPainter(
-                  status: widget.uiState.status,
-                  borderSize: borderSize,
-                ),
-              ),
-
-              // layer 3: connecting overlay with rolling status log
-              if (!widget.uiState.isConnected)
-                Container(
-                  color: const Color(0xCC000000),
-                  alignment: Alignment.center,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'Connecting…',
-                        style: TextStyle(
-                          color: const Color(0x99FFFFFF),
-                          fontSize: 40 * scale,
-                          fontWeight: FontWeight.w300,
-                        ),
-                      ),
-                      SizedBox(height: 20 * scale),
-                      ...widget.uiState.connectionLog.map((line) => Text(
-                        line,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: const Color(0x66FFFFFF),
-                          fontSize: 16 * scale,
-                          fontFamily: 'monospace',
-                          fontWeight: FontWeight.w300,
-                        ),
-                      )),
-                    ],
+              // layer 2: engagement border — dimmed out in Night Stealth
+              if (!nightStealth)
+                CustomPaint(
+                  size: Size(screenW, screenH),
+                  painter: _EngagementBorderPainter(
+                    status: widget.uiState.status,
+                    borderSize: borderSize,
                   ),
+                ),
+
+              // layer 2b: interactive UX overlay (when connected)
+              if (ux != null && widget.uiState.isConnected)
+                HudUxOverlay(
+                  uiState: widget.uiState,
+                  uxController: ux,
+                  source: widget.uxSource,
+                  scenarioLabel: widget.scenarioLabel,
+                  bottomInset: widget.uxBottomInset,
+                ),
+
+              // layer 3: Tesla-FSD / Rivian-dark standby & connection screen
+              if (!widget.uiState.isConnected)
+                ConnectStandbyOverlay(
+                  uiState: widget.uiState,
+                  scale: scale,
+                  onDemoPressed: widget.onDemoPressed,
                 ),
             ],
           ),
@@ -155,8 +236,64 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     );
   }
 
+  /// FSD-style 3D chase-cam vector layer
+  Widget _vectorViewLayer(double screenW, double screenH, bool nightStealth) {
+    final ux = widget.uxController;
+    final bottomClearance = nightStealth
+        ? 0.0
+        : widget.uxBottomInset + ((ux?.quickDockOpen ?? true) ? 84.0 : 48.0);
+    final externalPhase = widget.vectorAnimPhase;
+    if (externalPhase != null) {
+      return CustomPaint(
+        key: const Key('fsd-vector-view'),
+        size: Size(screenW, screenH),
+        painter: FsdVectorViewPainter(
+          sprites: VehicleSpriteAtlas.instance,
+          state: widget.uiState,
+          animPhase: externalPhase,
+          nightStealth: nightStealth,
+          bottomClearance: bottomClearance,
+          showCurbMargin: ux?.curbMarginEnabled ?? false,
+        ),
+      );
+    }
+    final clock = _vectorClock;
+    if (clock == null) {
+      return CustomPaint(
+        key: const Key('fsd-vector-view'),
+        size: Size(screenW, screenH),
+        painter: FsdVectorViewPainter(
+          sprites: VehicleSpriteAtlas.instance,
+          state: widget.uiState,
+          animPhase: 0.0,
+          nightStealth: nightStealth,
+          bottomClearance: bottomClearance,
+          showCurbMargin: ux?.curbMarginEnabled ?? false,
+        ),
+      );
+    }
+    return AnimatedBuilder(
+      animation: clock,
+      builder: (context, _) => CustomPaint(
+        key: const Key('fsd-vector-view'),
+        size: Size(screenW, screenH),
+        painter: FsdVectorViewPainter(
+          sprites: VehicleSpriteAtlas.instance,
+          state: widget.uiState,
+          animPhase: clock.value,
+          nightStealth: nightStealth,
+          bottomClearance: bottomClearance,
+          showCurbMargin: ux?.curbMarginEnabled ?? false,
+        ),
+      ),
+    );
+  }
+
   /// video layer: RTCVideoView with BoxFit.cover, or black placeholder
   Widget _videoLayer() {
+    if (widget.background != null) {
+      return widget.background!;
+    }
     if (widget.videoRenderer == null) {
       return Container(color: Colors.black);
     }
@@ -204,8 +341,10 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView> {
     final camW = camConfig.width.toDouble();
     final camH = camConfig.height.toDouble();
 
-    // zoom: 2.0 for wide, 1.1 for road (augmented_road_view.py:177)
-    final zoom = isWideCamera ? 2.0 : 1.1;
+    // RiViewRC shows the WebRTC frame with BoxFit.cover and no texture zoom,
+    // so the overlay zoom is 1.0 (stock 1.1 / 2.0 zoom the video too).
+    // Real Dec 29 R1S fcamera frames: lane lines match the paint at 1.0.
+    final zoom = isWideCamera ? kWideOverlayZoom : kRoadOverlayZoom;
 
     // calibration: wide uses view_from_wide_calib, road uses view_from_calib (augmented_road_view.py:176)
     final calibration = isWideCamera ? _computeWideViewFromCalib() : _computeViewFromCalib();
@@ -309,3 +448,4 @@ class _EngagementBorderPainter extends CustomPainter {
   bool shouldRepaint(_EngagementBorderPainter old) =>
     old.status != status || old.borderSize != borderSize;
 }
+

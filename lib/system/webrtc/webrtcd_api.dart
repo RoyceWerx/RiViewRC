@@ -5,18 +5,48 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:opview/data/models.dart';
+import 'package:opview/services/host_address.dart';
 
-// everything the stock UI subscribes to
+// Real cereal services on RoyceWerx/openpilotRC dev (openpilot/cereal/services.py).
+// openpilotRC renamed liveCalibration -> extrinsicsCalibration and
+// roadCameraState -> narrowRoadCameraState; webrtcd passes this list straight to
+// messaging.SubMaster, so any unknown name raises KeyError and POST /stream
+// returns HTTP 500.
+//
+// Do NOT add the synthetic opview_slim messages (jetlink, opviewParams,
+// rivianState, powerSplit) or navGuided here: they are not cereal services.
+// CerealOutgoingMessageProxy sends the synthetic ones automatically when the
+// comma has OpviewEnabled, and nav-guided telemetry rides inside
+// longitudinalPlanSP.navGuided.
 const bridgeServicesOut = [
   'carState',
   'selfdriveState',
   'controlsState',
   'modelV2',
-  'liveCalibration',
+  'extrinsicsCalibration',
   'radarState',
+  // Multi-lane radar points (Car.RadarData.points) for Camera-First AR tracks.
+  // Real cereal service (cereal/services.py); RiView falls back to leadOne /
+  // leadTwo when it is absent or empty. Synthetic `liveTracks` and
+  // `jetlinkDetections` messages, if a future opview_slim sends them, are
+  // parsed by CerealAdapter and must NOT be requested here.
+  'radarTracks',
   'longitudinalPlan',
+  'longitudinalPlanSP',
+  'liveMapDataSP',
   'deviceState',
-  'roadCameraState',
+  'narrowRoadCameraState',
+  'carControl',
+  'carOutput',
+  'selfdriveStateSP',
+  'onroadEvents',
+  'driverMonitoringState',
+  'carControlSP',
+  'vehicleParameters',
+  'gpsLocationExternal',
+  'gpsLocation',
+  'navInstruction',
+  'navRoute',
 ];
 
 /// exchange SDP with webrtcd, returns answer SDP
@@ -27,7 +57,7 @@ Future<Map<String, dynamic>> postStream(String host, String offerSdp, {String ca
     bridgeServicesOut: bridgeServicesOut,
   );
 
-  final url = Uri.parse('http://$host:5001/stream');
+  final url = buildStreamUri(host);
   final response = await http.post(
     url,
     headers: {'Content-Type': 'application/json'},
@@ -39,4 +69,15 @@ Future<Map<String, dynamic>> postStream(String host, String offerSdp, {String ca
   }
 
   return jsonDecode(response.body) as Map<String, dynamic>;
+}
+
+/// Build the webrtcd stream URL for a host without throwing on IPv6 literals.
+///
+/// Uri.parse('http://$host:5001/stream') throws FormatException: Invalid port
+/// when [host] is an IPv6 literal such as fe80::20a:f5ff:feed:a48c%wlan0 or ::1,
+/// because the colons are read as a port separator. Uri(host: ...) brackets
+/// IPv6 and percent-encodes a zone id (%wlan0 -> %25wlan0).
+Uri buildStreamUri(String host, {int port = 5001, String path = '/stream'}) {
+  final h = normalizeHost(host);
+  return Uri(scheme: 'http', host: h, port: port, path: path);
 }

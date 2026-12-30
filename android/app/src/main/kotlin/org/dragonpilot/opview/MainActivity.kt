@@ -12,6 +12,12 @@ class MainActivity: FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Ensure the app-specific external files dir exists so Dart can mirror
+        // flagged moments there for `adb pull` (no storage permission needed).
+        try {
+            getExternalFilesDir(null)
+        } catch (_: Exception) {
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
