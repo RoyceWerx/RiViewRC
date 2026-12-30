@@ -13,6 +13,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/services/discovery.dart';
+import 'package:opview/services/host_address.dart';
 import 'package:opview/services/transport.dart';
 import 'package:opview/services/adapter.dart';
 import 'package:opview/services/impl/mdns_discovery.dart';
@@ -85,7 +86,12 @@ class ConnectionManager {
   void start() async {
     _listenConnectivity();
 
-    final cachedHost = await _loadCachedHost();
+    var cachedHost = await _loadCachedHost();
+    if (cachedHost != null && !isCacheableConnectHost(cachedHost)) {
+      _setStatus('ignoring cached IPv6 link-local host $cachedHost');
+      await _clearCachedHost();
+      cachedHost = null;
+    }
     if (cachedHost != null && await _isOnSameSubnet(cachedHost)) {
       _setStatus('trying cached host $cachedHost');
       _host = cachedHost;
@@ -134,6 +140,10 @@ class ConnectionManager {
   /// first device found → connect (or update host if cached attempt is still in-flight)
   void _onDeviceFound(DiscoveredDevice device) {
     if (_uiState.isConnected) return; // already connected via cached host
+    if (!isCacheableConnectHost(device.host)) {
+      _setStatus('ignoring IPv6 link-local discovery ${device.host}');
+      return;
+    }
     _host = device.host;
     _setStatus('found ${device.displayName} at ${device.host}');
     _stopDiscovery();
@@ -149,6 +159,14 @@ class ConnectionManager {
     // cancel stale listeners before attempting new connection
     _stateSub?.cancel();
     _stateSub = null;
+
+    if (!isCacheableConnectHost(_host)) {
+      _setStatus('ignoring IPv6 link-local host $_host, re-discovering');
+      _connecting = false;
+      _host = null;
+      _startDiscovery();
+      return;
+    }
 
     try {
       _setStatus('connecting to $_host (camera: $_streamType)');
@@ -299,8 +317,14 @@ class ConnectionManager {
   }
 
   void _saveCachedHost(String host) async {
+    if (!isCacheableConnectHost(host)) return; // never remember fe80::…%wlan0
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_cachedHostKey, host);
+  }
+
+  Future<void> _clearCachedHost() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_cachedHostKey);
   }
 
   /// check if a host IP is on the same /24 subnet as any local interface

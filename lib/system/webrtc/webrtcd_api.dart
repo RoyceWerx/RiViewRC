@@ -5,6 +5,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:opview/data/models.dart';
+import 'package:opview/services/host_address.dart';
 
 // Real cereal services on RoyceWerx/openpilotRC dev (openpilot/cereal/services.py).
 // openpilotRC renamed liveCalibration -> extrinsicsCalibration and
@@ -56,7 +57,7 @@ Future<Map<String, dynamic>> postStream(String host, String offerSdp, {String ca
     bridgeServicesOut: bridgeServicesOut,
   );
 
-  final url = Uri.parse('http://$host:5001/stream');
+  final url = buildStreamUri(host);
   final response = await http.post(
     url,
     headers: {'Content-Type': 'application/json'},
@@ -68,4 +69,15 @@ Future<Map<String, dynamic>> postStream(String host, String offerSdp, {String ca
   }
 
   return jsonDecode(response.body) as Map<String, dynamic>;
+}
+
+/// Build the webrtcd stream URL for a host without throwing on IPv6 literals.
+///
+/// Uri.parse('http://$host:5001/stream') throws FormatException: Invalid port
+/// when [host] is an IPv6 literal such as fe80::20a:f5ff:feed:a48c%wlan0 or ::1,
+/// because the colons are read as a port separator. Uri(host: ...) brackets
+/// IPv6 and percent-encodes a zone id (%wlan0 -> %25wlan0).
+Uri buildStreamUri(String host, {int port = 5001, String path = '/stream'}) {
+  final h = normalizeHost(host);
+  return Uri(scheme: 'http', host: h, port: port, path: path);
 }
