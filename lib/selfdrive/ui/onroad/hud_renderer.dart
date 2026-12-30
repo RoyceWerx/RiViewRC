@@ -57,7 +57,24 @@ class HudColors {
   static const jetlinkTealFill = Color(0xE60B3E3B);
   static const jetlinkAmber = Color(0xFFE8A838);
   static const jetlinkAmberFill = Color(0xE852360A);
+
+  // Silent 6 dp Jetlink health dot
+  static const healthEmerald = Color(0xFF10B981);
+  static const healthAmber = Color(0xFFF59E0B);
+  static const healthSteelBlue = Color(0xFF60A5FA);
+
+  // 3 px Accel/Regen/Brake micro-bar
+  static const microAccelStart = Color(0xFFE2E8F0);
+  static const microAccelEnd = Color(0xFF22D3EE);
+  static const microRegen = Color(0xFF10B981);
+  static const microBrake = Color(0xFFFF453A);
 }
+
+Color jetlinkHealthDotColor(JetlinkHealthStatus status) => switch (status) {
+      JetlinkHealthStatus.springbockHealthy => HudColors.healthEmerald,
+      JetlinkHealthStatus.objdetDegraded => HudColors.healthAmber,
+      JetlinkHealthStatus.chronosFallback => HudColors.healthSteelBlue,
+    };
 
 class HudRenderer extends StatelessWidget {
   final UIState uiState;
@@ -80,7 +97,15 @@ class HudRenderer extends StatelessWidget {
         if (!nightStealth) _headerGradient(),
         if (!nightStealth && uiState.isCruiseAvailable) _setSpeedBox(),
         _currentSpeed(),
-        if (!nightStealth && !hideJetlinkPill && formatJetlinkStatusPill(uiState.jetlink) != null)
+        if (!hideJetlinkPill &&
+            formatJetlinkStatusPill(uiState.jetlink) != null &&
+            (!nightStealth ||
+                evaluateJetlinkHealth(
+                      uiState.jetlink,
+                      yoloStatus: uiState.yoloStatus,
+                      tempC: uiState.yoloTempC,
+                    ) ==
+                    JetlinkHealthStatus.chronosFallback))
           _jetlinkPill(),
       ],
     );
@@ -269,6 +294,13 @@ class HudRenderer extends StatelessWidget {
               height: 1.18,
             ),
           ),
+          SizedBox(height: max(3.0, 6.0 * scale)),
+          _AccelRegenMicroBar(
+            key: const Key('accel-regen-micro-bar'),
+            aEgo: uiState.aEgo,
+            scale: scale,
+            nightStealth: nightStealth,
+          ),
         ],
       ),
     );
@@ -277,20 +309,32 @@ class HudRenderer extends StatelessWidget {
   Widget _jetlinkPill() {
     final jl = uiState.jetlink;
     final text = formatJetlinkStatusPill(jl)!;
-    final fallback = jl.fallbackActive && !jl.bigActive;
+    final health = evaluateJetlinkHealth(
+      jl,
+      yoloStatus: uiState.yoloStatus,
+      tempC: uiState.yoloTempC,
+    );
+    final fallback = health == JetlinkHealthStatus.chronosFallback;
+    final dotColor = jetlinkHealthDotColor(health);
     return Positioned(
       top: _jetlinkTop * scale,
       right: _jetlinkRight * scale,
       child: _HudPill(
         text: text,
-        fill: fallback ? HudColors.jetlinkAmberFill : HudColors.jetlinkTealFill,
-        border: fallback ? HudColors.jetlinkAmber : HudColors.jetlinkTeal,
+        fill: nightStealth
+            ? const Color(0x990B1220)
+            : (fallback ? HudColors.jetlinkAmberFill : HudColors.jetlinkTealFill),
+        border: nightStealth
+            ? dotColor.withValues(alpha: 0.45)
+            : (fallback ? HudColors.jetlinkAmber : HudColors.jetlinkTeal),
         scale: scale,
         fontSize: _jetlinkFont,
         padH: 18,
         padV: 8,
         radius: 16,
         pulse: false,
+        statusDotColor: dotColor,
+        nightStealth: nightStealth,
       ),
     );
   }
@@ -307,6 +351,8 @@ class _HudPill extends StatefulWidget {
   final double padV;
   final double radius;
   final bool pulse;
+  final Color? statusDotColor;
+  final bool nightStealth;
 
   const _HudPill({
     required this.text,
@@ -318,6 +364,8 @@ class _HudPill extends StatefulWidget {
     required this.padV,
     required this.radius,
     required this.pulse,
+    this.statusDotColor,
+    this.nightStealth = false,
   });
 
   @override
@@ -383,28 +431,46 @@ class _HudPillState extends State<_HudPill> with SingleTickerProviderStateMixin 
           color: widget.border.withValues(alpha: 0.88),
           width: 2.0 * widget.scale,
         ),
-        boxShadow: [
-          BoxShadow(
-            color: widget.border.withValues(alpha: 0.24),
-            blurRadius: 16 * widget.scale,
-          ),
-          BoxShadow(
-            color: const Color(0x70000000),
-            blurRadius: 12 * widget.scale,
-            offset: Offset(0, 6 * widget.scale),
-          ),
-        ],
+        boxShadow: widget.nightStealth
+            ? null
+            : [
+                BoxShadow(
+                  color: widget.border.withValues(alpha: 0.24),
+                  blurRadius: 16 * widget.scale,
+                ),
+                BoxShadow(
+                  color: const Color(0x70000000),
+                  blurRadius: 12 * widget.scale,
+                  offset: Offset(0, 6 * widget.scale),
+                ),
+              ],
       ),
-      child: Column(
+      child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (widget.statusDotColor != null) ...[
+            Container(
+              key: const Key('jetlink-health-dot'),
+              width: max(5.0, 6.0 * widget.scale),
+              height: max(5.0, 6.0 * widget.scale),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: widget.nightStealth
+                    ? widget.statusDotColor!.withValues(alpha: 0.7)
+                    : widget.statusDotColor!,
+              ),
+            ),
+            SizedBox(width: max(5.0, 8.0 * widget.scale)),
+          ],
           Text(
             widget.text,
             textAlign: TextAlign.center,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: HudColors.white,
+              color: widget.nightStealth
+                  ? const Color(0xB8D8E2EC)
+                  : HudColors.white,
               fontSize: widget.fontSize * widget.scale,
               fontWeight: FontWeight.w600,
               fontFeatures: const [FontFeature.tabularFigures()],
@@ -422,3 +488,96 @@ class _HudPillState extends State<_HudPill> with SingleTickerProviderStateMixin 
 }
 
 double max(double a, double b) => a > b ? a : b;
+
+/// Tesla-style 3 px center-zero Accel / Regen / Brake micro-hairline tucked
+/// directly beneath the mph readout (140 dp x 3 dp scaled, Night Stealth <= 0.40).
+class _AccelRegenMicroBar extends StatelessWidget {
+  final double aEgo;
+  final double scale;
+  final bool nightStealth;
+
+  const _AccelRegenMicroBar({
+    super.key,
+    required this.aEgo,
+    required this.scale,
+    required this.nightStealth,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final width = 140.0 * scale;
+    final height = max(2.0, 3.0 * scale);
+    return SizedBox(
+      width: width,
+      height: height,
+      child: CustomPaint(
+        painter: _AccelRegenMicroBarPainter(
+          aEgo: aEgo,
+          nightStealth: nightStealth,
+        ),
+      ),
+    );
+  }
+}
+
+class _AccelRegenMicroBarPainter extends CustomPainter {
+  final double aEgo;
+  final bool nightStealth;
+
+  const _AccelRegenMicroBarPainter({
+    required this.aEgo,
+    required this.nightStealth,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = Radius.circular(size.height / 2);
+    final trackAlpha = nightStealth ? 0.14 : 0.18;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Offset.zero & size, r),
+      Paint()..color = Colors.white.withValues(alpha: trackAlpha),
+    );
+
+    final cx = size.width / 2;
+    final maxHalf = size.width / 2;
+    final alphaCap = nightStealth ? 0.38 : 0.92;
+
+    if (aEgo > 0.15) {
+      final frac = ((aEgo - 0.15) / 2.85).clamp(0.0, 1.0);
+      final w = maxHalf * frac;
+      final color = Color.lerp(
+        HudColors.microAccelStart,
+        HudColors.microAccelEnd,
+        frac,
+      )!
+          .withValues(alpha: alphaCap);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(cx, 0, w, size.height), r),
+        Paint()..color = color,
+      );
+    } else if (aEgo < -0.15) {
+      final heavy = aEgo < -1.4;
+      final frac = ((-aEgo - 0.15) / 3.35).clamp(0.0, 1.0);
+      final w = maxHalf * frac;
+      final baseColor = heavy ? HudColors.microBrake : HudColors.microRegen;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(cx - w, 0, w, size.height), r),
+        Paint()..color = baseColor.withValues(alpha: alphaCap),
+      );
+    }
+
+    // Center-zero hairline tick
+    canvas.drawRect(
+      Rect.fromCenter(
+        center: Offset(cx, size.height / 2),
+        width: 1.0,
+        height: size.height,
+      ),
+      Paint()..color = Colors.white.withValues(alpha: nightStealth ? 0.25 : 0.45),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_AccelRegenMicroBarPainter old) =>
+      old.aEgo != aEgo || old.nightStealth != nightStealth;
+}

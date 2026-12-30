@@ -65,6 +65,10 @@ class SmoothedTrack {
   bool seen;
   bool fromYoloBox;
   List<double>? box; // normalized [x1,y1,x2,y2] when sourced from YOLO
+  /// Spring-smoothed normalized [x1,y1,x2,y2] box when bumper-snapped to a
+  /// live jetlinkDetections object (tau = 0.07 s). Null when radar-only.
+  List<double>? snappedBox;
+  int? snappedCls;
 
   final _Spring _d;
   final _Spring _y;
@@ -107,6 +111,7 @@ class VectorSceneSnapshot {
   final double timeS;
   final List<SmoothedTrack> tracks;
   final List<YoloObject> yoloObjects;
+  final Set<int> matchedYoloIndices;
 
   const VectorSceneSnapshot({
     required this.vEgo,
@@ -119,6 +124,7 @@ class VectorSceneSnapshot {
     required this.timeS,
     required this.tracks,
     this.yoloObjects = const [],
+    this.matchedYoloIndices = const {},
   });
 }
 
@@ -398,6 +404,55 @@ String yoloClassName(int cls) => switch (cls) {
       _ => 'CAR',
     };
 
+/// Match a radar [track] to the best unused [YoloObject] (conf >= 0.35):
+/// 1. Exact track id match (o.id == track.id).
+/// 2. Spatial projection match in normalized [0..1] road-camera coords (u, v):
+///    horizontal span [x1 - tol, x2 + tol] contains u and bottom edge y2
+///    is closest to v (within 0.18).
+/// Returns the matched index in [yoloObjects], or -1 if unmatched.
+int matchYoloObjectForTrack({
+  required int trackId,
+  required (double, double)? projectedUv,
+  required List<YoloObject> yoloObjects,
+  required Set<int> usedIndices,
+  double minConf = 0.35,
+}) {
+  // 1. Exact ID match
+  for (var i = 0; i < yoloObjects.length; i++) {
+    if (usedIndices.contains(i)) continue;
+    final o = yoloObjects[i];
+    if (o.conf < minConf) continue;
+    if (o.id == trackId) return i;
+  }
+
+  // 2. Spatial projection match
+  if (projectedUv == null) return -1;
+  final (u, v) = projectedUv;
+  var bestIdx = -1;
+  var bestScore = double.infinity;
+
+  for (var i = 0; i < yoloObjects.length; i++) {
+    if (usedIndices.contains(i)) continue;
+    final o = yoloObjects[i];
+    if (o.conf < minConf || o.box.length < 4) continue;
+    final x1 = math.min(o.box[0], o.box[2]);
+    final x2 = math.max(o.box[0], o.box[2]);
+    final y2 = math.max(o.box[1], o.box[3]);
+    final boxW = (x2 - x1).abs();
+    final tol = 0.04 + boxW * 0.20;
+    if (u < x1 - tol || u > x2 + tol) continue;
+    final dy = (y2 - v).abs();
+    if (dy > 0.18) continue;
+    final cx = (x1 + x2) * 0.5;
+    final score = dy + 0.55 * (cx - u).abs() - 0.04 * o.conf;
+    if (score < bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
 class VectorSceneInterpolator {
   static const double omega = 12.0;
   static const double fadeSeconds = 0.35;
@@ -415,9 +470,16 @@ class VectorSceneInterpolator {
   double timeS = 0;
   VectorSceneSnapshot? _last;
 
-  VectorSceneSnapshot get snapshot => _last ?? _build(const []);
+  static const double boxSnapTauS = 0.07;
 
-  VectorSceneSnapshot step(UIState s, double dtSeconds) {
+  VectorSceneSnapshot get snapshot => _last ?? _build(const [], const {});
+
+  VectorSceneSnapshot step(
+    UIState s,
+    double dtSeconds, {
+    (double, double)? Function(double dRel, double yRel)? projectToNormalizedCam,
+    int? nowMs,
+  }) {
     var dt = dtSeconds;
     if (!dt.isFinite || dt < 0) dt = 0;
     if (dt > 0.1) dt = 0.1;
@@ -482,10 +544,56 @@ class VectorSceneInterpolator {
       t.stationary = r.stationary;
     }
 
-    // Associate future YOLO classes with the nearest projected track by id.
-    for (final o in s.yoloObjects) {
-      final t = _tracks[o.id];
-      if (t != null && t.seen) t.label = yoloClassName(o.cls);
+    // Associate fresh jetlinkDetections (<= 600 ms) by ID first, then by
+    // normalized screen-space projection proximity, with tau = 0.07 s smoothing.
+    final yoloFresh = s.isYoloFresh(nowMs: nowMs);
+    final activeYolo = yoloFresh ? s.yoloObjects : const <YoloObject>[];
+    final usedYolo = <int>{};
+
+    if (activeYolo.isNotEmpty) {
+      // Match leads first, then closest tracks.
+      final seenTracks = _tracks.values.where((t) => t.seen).toList()
+        ..sort((a, b) {
+          if (a.isLead != b.isLead) return a.isLead ? -1 : 1;
+          return a.dRel.compareTo(b.dRel);
+        });
+      final lerpAlpha =
+          dt <= 0 ? 1.0 : (1.0 - math.exp(-dt / boxSnapTauS)).clamp(0.0, 1.0);
+
+      for (final t in seenTracks) {
+        final uv = projectToNormalizedCam?.call(t.dRel, t.yRel);
+        final idx = matchYoloObjectForTrack(
+          trackId: t.id,
+          projectedUv: uv,
+          yoloObjects: activeYolo,
+          usedIndices: usedYolo,
+        );
+        if (idx >= 0) {
+          usedYolo.add(idx);
+          final o = activeYolo[idx];
+          t.snappedCls = o.cls;
+          t.label = yoloClassName(o.cls);
+          final prev = t.snappedBox;
+          if (prev == null || prev.length < 4 || lerpAlpha >= 0.999) {
+            t.snappedBox = List<double>.from(o.box);
+          } else {
+            t.snappedBox = [
+              prev[0] + (o.box[0] - prev[0]) * lerpAlpha,
+              prev[1] + (o.box[1] - prev[1]) * lerpAlpha,
+              prev[2] + (o.box[2] - prev[2]) * lerpAlpha,
+              prev[3] + (o.box[3] - prev[3]) * lerpAlpha,
+            ];
+          }
+        } else {
+          t.snappedBox = null;
+          t.snappedCls = null;
+        }
+      }
+    } else {
+      for (final t in _tracks.values) {
+        t.snappedBox = null;
+        t.snappedCls = null;
+      }
     }
 
     // Clutter removed by the filter disappears at once (no fade-out ghost).
@@ -509,11 +617,11 @@ class VectorSceneInterpolator {
       _tracks.remove(id);
     }
 
-    _last = _build(s.yoloObjects);
+    _last = _build(activeYolo, usedYolo);
     return _last!;
   }
 
-  VectorSceneSnapshot _build(List<YoloObject> objs) {
+  VectorSceneSnapshot _build(List<YoloObject> objs, Set<int> matchedIndices) {
     final tracks = _tracks.values.where((t) => t.alpha > 0.01).toList()
       ..sort((a, b) => b.dRel.compareTo(a.dRel));
     return VectorSceneSnapshot(
@@ -527,6 +635,7 @@ class VectorSceneInterpolator {
       timeS: timeS,
       tracks: tracks,
       yoloObjects: objs,
+      matchedYoloIndices: Set<int>.unmodifiable(matchedIndices),
     );
   }
 

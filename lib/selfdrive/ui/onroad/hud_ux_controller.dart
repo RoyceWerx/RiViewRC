@@ -61,14 +61,23 @@ class HudUxController extends ChangeNotifier {
   DrivingPersonality _personality = DrivingPersonality.standard;
   bool _speedLimitAssistPlus5 = true;
   bool _chimesEnabled = true;
+  bool _demoParkOverride = false;
+
+  // Silent auto-flagging state (12 s cooldown per event kind).
+  final Duration autoFlagCooldown = const Duration(seconds: 12);
+  final Map<String, DateTime> _lastAutoFlagByKind = {};
+  bool _wasJetlinkBigActive = false;
+  DateTime? _standstillSince;
 
   HudUxController({
     FlaggedMomentStore? flaggedMoments,
     Directory? storageDir,
+    Directory? externalMirrorDir,
     this.persistPreferences = true,
   }) : flaggedMoments = flaggedMoments ??
             FlaggedMomentStore(
               storageDir: storageDir,
+              externalMirrorDir: externalMirrorDir,
               enablePrefsBackup: persistPreferences,
             ) {
     this.flaggedMoments.addListener(_forwardFlagStore);
@@ -91,6 +100,98 @@ class HudUxController extends ChangeNotifier {
   DrivingPersonality get personality => _personality;
   bool get speedLimitAssistPlus5 => _speedLimitAssistPlus5;
   bool get chimesEnabled => _chimesEnabled;
+  bool get demoParkOverride => _demoParkOverride;
+
+  void setDemoParkOverride(bool enabled) {
+    if (_demoParkOverride == enabled) return;
+    _demoParkOverride = enabled;
+    notifyListeners();
+  }
+
+  /// True when the vehicle is safely in Park, in continuous standstill
+  /// (vEgo < 0.2 m/s for >= 3.0 s or carState.standstill), or Demo Park mode.
+  bool isParkedOrStandstill(UIState uiState, {DateTime? now}) {
+    if (_demoParkOverride) return true;
+    if (uiState.gearShifter == 'park') return true;
+    if (uiState.standstill && uiState.vEgo < 0.2) return true;
+    final t = now ?? DateTime.now();
+    if (uiState.vEgo < 0.2) {
+      _standstillSince ??= t;
+      return t.difference(_standstillSince!) >= const Duration(seconds: 3);
+    }
+    _standstillSince = null;
+    return false;
+  }
+
+  /// Silently evaluate live telemetry for high-value 5090 LoRA events while
+  /// driving. Never triggers popups, toasts, flashes, or sounds.
+  /// Returns the auto-flagged moment if one was recorded, else null.
+  Future<FlaggedMoment?> evaluateAutoFlag({
+    required UIState uiState,
+    String source = 'live',
+    String scenario = '',
+    DateTime? now,
+  }) async {
+    final t = now ?? DateTime.now();
+
+    // Update standstill tracker continuously.
+    if (uiState.vEgo < 0.2) {
+      _standstillSince ??= t;
+    } else {
+      _standstillSince = null;
+    }
+
+    final jl = uiState.jetlink;
+    final prevBig = _wasJetlinkBigActive;
+    final nowBig = jl.present && jl.bigActive && !jl.fallbackActive;
+    final nowFallback = jl.present && jl.fallbackActive && !jl.bigActive;
+    _wasJetlinkBigActive = nowBig;
+
+    if (!uiState.isConnected || uiState.gearShifter == 'park') {
+      return null;
+    }
+
+    final ng = uiState.navGuided;
+    String? triggerKind;
+
+    // 1. Jetlink -> Chronos local fallback transition while engaged.
+    if (prevBig &&
+        nowFallback &&
+        (uiState.enabled || uiState.status == UIStatus.engaged)) {
+      triggerKind = kFlagEventAutoFallback;
+    }
+    // 2. Steering override during an active turn/roundabout.
+    else if ((ng.active ||
+            ng.aboutToFire ||
+            ng.maneuverKind == NavManeuverKind.roundabout) &&
+        (uiState.steeringPressed ||
+            ng.blockReasonKey == 'driver_override' ||
+            uiState.status == UIStatus.override_)) {
+      triggerKind = kFlagEventAutoOverride;
+    }
+    // 3. Sharp navGuided / longitudinal decel spike (aEgo < -2.6 m/s^2).
+    else if (uiState.aEgo < -2.6 &&
+        (uiState.longActive || uiState.enabled || ng.active)) {
+      triggerKind = kFlagEventAutoDecel;
+    }
+
+    if (triggerKind == null) return null;
+
+    final last = _lastAutoFlagByKind[triggerKind];
+    if (last != null && t.difference(last) < autoFlagCooldown) {
+      return null;
+    }
+    _lastAutoFlagByKind[triggerKind] = t;
+
+    return flagCurrentMoment(
+      uiState: uiState,
+      source: source,
+      scenario: scenario,
+      eventSource: triggerKind,
+      silent: true,
+      now: t,
+    );
+  }
 
   Future<void> init() async {
     await flaggedMoments.load();
@@ -223,6 +324,8 @@ class HudUxController extends ChangeNotifier {
     required UIState uiState,
     required String source,
     String scenario = '',
+    String eventSource = kFlagEventManual,
+    bool silent = false,
     DateTime? now,
   }) {
     final speedMph = uiState.isMetric
@@ -255,6 +358,10 @@ class HudUxController extends ChangeNotifier {
       maneuverDistanceM: ng.maneuverDistance,
       activeModel: uiState.jetlink.activeModelLabel,
       notes: scenario.isNotEmpty ? 'scenario=$scenario' : '',
+      eventSource: eventSource,
+      jetlinkP95Ms: uiState.jetlinkP95Ms,
+      planSha: uiState.jetlink.shortPlanSha,
+      silent: silent,
       now: now,
     );
   }

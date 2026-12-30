@@ -82,6 +82,9 @@ class CerealAdapter implements TelemetryAdapter {
       case 'controlsState':
         state.applyControlsState(data);
         return false;
+      case 'carControl':
+        state.applyCarControl(data);
+        return false;
       case 'modelV2':
         state.applyModelV2(data);
         return true; // modelV2 triggers render

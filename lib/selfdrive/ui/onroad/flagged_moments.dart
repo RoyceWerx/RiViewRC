@@ -31,6 +31,20 @@ const List<String> kFlagMomentQuickTags = [
   'Great Turn',
 ];
 
+/// Event source kinds for manual vs silent auto-flagged moments.
+const String kFlagEventManual = 'manual';
+const String kFlagEventAutoOverride = 'auto_override';
+const String kFlagEventAutoDecel = 'auto_decel';
+const String kFlagEventAutoFallback = 'auto_fallback';
+
+/// Short trigger badge label for the Park-only 1-tap review sheet.
+String flagEventReasonLabel(String eventSource) => switch (eventSource) {
+      kFlagEventAutoOverride => 'Turn Override',
+      kFlagEventAutoDecel => 'Sharp Decel',
+      kFlagEventAutoFallback => 'Chronos Fallback',
+      _ => 'Manual',
+    };
+
 class FlaggedMoment {
   final String id;
   final String timestampIso;
@@ -55,6 +69,11 @@ class FlaggedMoment {
   final double maneuverDistanceM;
   final String activeModel; // Jetlink active model tag, '' when absent
   final String notes;
+  final String eventSource; // manual | auto_override | auto_decel | auto_fallback
+  final double jetlinkP95Ms;
+  final String planSha;
+  final bool reviewed;
+  final bool discarded;
 
   const FlaggedMoment({
     required this.id,
@@ -78,9 +97,18 @@ class FlaggedMoment {
     this.maneuverDistanceM = 0.0,
     this.activeModel = '',
     this.notes = '',
+    this.eventSource = kFlagEventManual,
+    this.jetlinkP95Ms = 0.0,
+    this.planSha = '',
+    this.reviewed = false,
+    this.discarded = false,
   });
 
-  FlaggedMoment copyWith({String? tag}) {
+  FlaggedMoment copyWith({
+    String? tag,
+    bool? reviewed,
+    bool? discarded,
+  }) {
     return FlaggedMoment(
       id: id,
       timestampIso: timestampIso,
@@ -103,6 +131,11 @@ class FlaggedMoment {
       maneuverDistanceM: maneuverDistanceM,
       activeModel: activeModel,
       notes: notes,
+      eventSource: eventSource,
+      jetlinkP95Ms: jetlinkP95Ms,
+      planSha: planSha,
+      reviewed: reviewed ?? this.reviewed,
+      discarded: discarded ?? this.discarded,
     );
   }
 
@@ -128,6 +161,11 @@ class FlaggedMoment {
         'maneuverDistanceM': double.parse(maneuverDistanceM.toStringAsFixed(1)),
         'activeModel': activeModel,
         'notes': notes,
+        'eventSource': eventSource,
+        'jetlinkP95Ms': double.parse(jetlinkP95Ms.toStringAsFixed(1)),
+        'planSha': planSha,
+        'reviewed': reviewed,
+        'discarded': discarded,
       };
 
   static FlaggedMoment fromJson(Map<String, dynamic> json) {
@@ -153,6 +191,11 @@ class FlaggedMoment {
       maneuverDistanceM: (json['maneuverDistanceM'] as num?)?.toDouble() ?? 0.0,
       activeModel: json['activeModel'] as String? ?? '',
       notes: json['notes'] as String? ?? '',
+      eventSource: json['eventSource'] as String? ?? kFlagEventManual,
+      jetlinkP95Ms: (json['jetlinkP95Ms'] as num?)?.toDouble() ?? 0.0,
+      planSha: json['planSha'] as String? ?? '',
+      reviewed: json['reviewed'] as bool? ?? false,
+      discarded: json['discarded'] as bool? ?? false,
     );
   }
 
@@ -173,6 +216,11 @@ class FlaggedMoment {
     if (route.isNotEmpty) noteParts.add('route=$route');
     if (scenario.isNotEmpty) noteParts.add('scenario=$scenario');
     noteParts.add('source=$source');
+    noteParts.add('event_source=$eventSource');
+    if (planSha.isNotEmpty) noteParts.add('plan_sha=$planSha');
+    if (jetlinkP95Ms > 0) {
+      noteParts.add('jetlink_p95_ms=${jetlinkP95Ms.toStringAsFixed(1)}');
+    }
     if (maneuverCue.isNotEmpty) noteParts.add('cue=$maneuverCue');
     if (lanePrepActive) noteParts.add('lane_prep=true');
     noteParts.add('epoch_ms=$epochMs');
@@ -213,7 +261,11 @@ class FlaggedMomentStore extends ChangeNotifier {
   }
 
   List<FlaggedMoment> get moments => List.unmodifiable(_moments);
-  int get count => _moments.length;
+  int get count => _moments.where((m) => !m.discarded).length;
+  List<FlaggedMoment> get unreviewedMoments =>
+      _moments.where((m) => !m.reviewed && !m.discarded).toList(growable: false);
+  int get unreviewedCount =>
+      _moments.where((m) => !m.reviewed && !m.discarded).length;
   String get storageFilePath => _resolvedPath;
 
   FlaggedMoment? get activeQuickTagMoment {
@@ -337,6 +389,10 @@ class FlaggedMomentStore extends ChangeNotifier {
     double maneuverDistanceM = 0.0,
     String activeModel = '',
     String notes = '',
+    String eventSource = kFlagEventManual,
+    double jetlinkP95Ms = 0.0,
+    String planSha = '',
+    bool silent = false,
     DateTime? now,
   }) async {
     final ts = (now ?? DateTime.now()).toUtc();
@@ -364,11 +420,18 @@ class FlaggedMomentStore extends ChangeNotifier {
       maneuverDistanceM: maneuverDistanceM,
       activeModel: activeModel,
       notes: notes,
+      eventSource: eventSource,
+      jetlinkP95Ms: jetlinkP95Ms,
+      planSha: planSha,
+      reviewed: false,
+      discarded: false,
     );
 
     _moments.insert(0, moment);
-    _activeQuickTagId = id;
-    _restartQuickTagTimer();
+    if (!silent) {
+      _activeQuickTagId = id;
+      _restartQuickTagTimer();
+    }
     notifyListeners();
     await _persist();
     return moment;
@@ -378,7 +441,27 @@ class FlaggedMomentStore extends ChangeNotifier {
   Future<void> updateTag(String id, String tag) async {
     final idx = _moments.indexWhere((m) => m.id == id);
     if (idx < 0) return;
-    _moments[idx] = _moments[idx].copyWith(tag: tag);
+    _moments[idx] = _moments[idx].copyWith(tag: tag, reviewed: true);
+    if (_activeQuickTagId == id) {
+      _dismissQuickTag(notify: false);
+    }
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Apply a 1-tap Park Review tag and remove from the unreviewed queue.
+  Future<void> reviewMoment(String id, String tag) => updateTag(id, tag);
+
+  /// Mark a bookmark discarded in Park Review (excluded from unreviewed queue
+  /// and 5090 LoRA manifest, while keeping the persisted JSON manifest synced).
+  Future<void> discardMoment(String id) async {
+    final idx = _moments.indexWhere((m) => m.id == id);
+    if (idx < 0) return;
+    _moments[idx] = _moments[idx].copyWith(
+      tag: 'Discard',
+      reviewed: true,
+      discarded: true,
+    );
     if (_activeQuickTagId == id) {
       _dismissQuickTag(notify: false);
     }
@@ -447,7 +530,7 @@ class FlaggedMomentStore extends ChangeNotifier {
   /// Build the 5090 LoRA v4 ingest manifest (chronological order).
   Map<String, dynamic> buildLoraManifest({DateTime? now}) {
     final exported = (now ?? DateTime.now()).toUtc();
-    final ordered = List<FlaggedMoment>.from(_moments)
+    final ordered = _moments.where((m) => !m.discarded).toList()
       ..sort((a, b) => a.epochMs.compareTo(b.epochMs));
     return {
       'version': kLoraManifestVersion,

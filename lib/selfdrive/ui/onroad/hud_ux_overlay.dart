@@ -12,6 +12,7 @@ import 'package:opview/selfdrive/ui/onroad/flagged_moments.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
+import 'package:opview/selfdrive/ui/onroad/park_review_sheet.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 class HudUxOverlay extends StatefulWidget {
@@ -36,14 +37,57 @@ class HudUxOverlay extends StatefulWidget {
 
 class _HudUxOverlayState extends State<HudUxOverlay> {
   bool _drawerOpen = false;
+  bool _parkReviewOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.uiState.addListener(_onUiStateChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant HudUxOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.uiState != widget.uiState) {
+      oldWidget.uiState.removeListener(_onUiStateChanged);
+      widget.uiState.addListener(_onUiStateChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.uiState.removeListener(_onUiStateChanged);
+    super.dispose();
+  }
+
+  void _onUiStateChanged() {
+    widget.uxController.evaluateAutoFlag(
+      uiState: widget.uiState,
+      source: widget.source,
+      scenario: widget.scenarioLabel,
+    );
+    // Hard safety rule: if vEgo > 0.5 m/s while Park Review sheet is open,
+    // immediately auto-dismiss with zero confirmation dialog.
+    if (_parkReviewOpen && widget.uiState.vEgo > 0.5 && mounted) {
+      setState(() => _parkReviewOpen = false);
+    }
+  }
 
   void _openDrawer() => setState(() => _drawerOpen = true);
   void _closeDrawer() => setState(() => _drawerOpen = false);
 
+  void _openParkReview() {
+    if (widget.uiState.vEgo > 0.5) return;
+    if (!widget.uxController.isParkedOrStandstill(widget.uiState)) return;
+    setState(() => _parkReviewOpen = true);
+  }
+
+  void _closeParkReview() => setState(() => _parkReviewOpen = false);
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.uxController,
+      listenable: Listenable.merge([widget.uxController, widget.uiState]),
       builder: (context, _) {
         final ux = widget.uxController;
 
@@ -140,6 +184,7 @@ class _HudUxOverlayState extends State<HudUxOverlay> {
                   source: widget.source,
                   scenarioLabel: widget.scenarioLabel,
                   onOpenDrawer: _openDrawer,
+                  onOpenParkReview: _openParkReview,
                 ),
               ),
 
@@ -152,6 +197,15 @@ class _HudUxOverlayState extends State<HudUxOverlay> {
                   child: _QuickControlDock(ux: ux),
                 ),
               ),
+
+              // Park-only 1-tap Review Sheet (never shown when vEgo > 0.5 m/s)
+              if (_parkReviewOpen &&
+                  widget.uiState.vEgo <= 0.5 &&
+                  ux.isParkedOrStandstill(widget.uiState))
+                ParkReviewSheet(
+                  store: ux.flaggedMoments,
+                  onClose: _closeParkReview,
+                ),
 
               // Slide-over Flagged Moments drawer
               if (_drawerOpen)
@@ -564,6 +618,7 @@ class _FlagMomentCluster extends StatelessWidget {
   final String source;
   final String scenarioLabel;
   final VoidCallback onOpenDrawer;
+  final VoidCallback onOpenParkReview;
 
   const _FlagMomentCluster({
     required this.uiState,
@@ -571,6 +626,7 @@ class _FlagMomentCluster extends StatelessWidget {
     required this.source,
     required this.scenarioLabel,
     required this.onOpenDrawer,
+    required this.onOpenParkReview,
   });
 
   @override
@@ -740,41 +796,90 @@ class _FlagMomentCluster extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 6),
-            // Compact drawer opener for saved 5090 clips
-            Material(
-              color: Colors.transparent,
-              child: InkWell(
-                key: const Key('open-flagged-drawer'),
-                onTap: onOpenDrawer,
-                borderRadius: BorderRadius.circular(14),
-                child: Ink(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xCC0B101A),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0x44FFFFFF)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.bookmarks_rounded,
-                          color: Color(0xFFFFC98B), size: 14),
-                      const SizedBox(width: 5),
-                      Text(
-                        '5090 Clips (${store.count})',
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
+            // Park-only Review (N) chip + compact drawer opener for saved 5090 clips
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (ux.isParkedOrStandstill(uiState) &&
+                    uiState.vEgo <= 0.5 &&
+                    store.unreviewedCount > 0) ...[
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      key: const Key('open-park-review'),
+                      onTap: onOpenParkReview,
+                      borderRadius: BorderRadius.circular(14),
+                      child: Ink(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xE00B2538),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: const Color(0xFF22D3EE)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.rate_review_rounded,
+                                color: Color(0xFF22D3EE), size: 14),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Review (${store.unreviewedCount})',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    key: const Key('open-flagged-drawer'),
+                    onTap: onOpenDrawer,
+                    borderRadius: BorderRadius.circular(14),
+                    child: Ink(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xCC0B101A),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0x44FFFFFF)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.bookmarks_rounded,
+                              color: Color(0xFFFFC98B), size: 14),
+                          const SizedBox(width: 5),
+                          AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 200),
+                            child: Text(
+                              '5090 Clips (${store.count})',
+                              key: ValueKey<int>(store.count),
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-              ),
+              ],
             ),
           ],
         ),

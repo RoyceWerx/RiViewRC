@@ -129,6 +129,12 @@ class JetlinkState {
   /// present only when the Jetson A/B slot telemetry publishes it.
   String activeModelTag;
 
+  /// Optional Jetson SoC temperature (°C), Jetlink p95 latency (ms), and
+  /// active TensorRT .plan SHA for silent health dot + 5090 manifest stamping.
+  double tempC;
+  double p95Ms;
+  String planSha;
+
   JetlinkState({
     this.present = false,
     this.bigActive = false,
@@ -138,6 +144,9 @@ class JetlinkState {
     this.drops = 0,
     this.transport = '',
     this.activeModelTag = '',
+    this.tempC = 0.0,
+    this.p95Ms = 0.0,
+    this.planSha = '',
   });
 
   void clear() {
@@ -149,6 +158,16 @@ class JetlinkState {
     drops = 0;
     transport = '';
     activeModelTag = '';
+    tempC = 0.0;
+    p95Ms = 0.0;
+    planSha = '';
+  }
+
+  /// Short .plan SHA (7 chars) when published, or ''.
+  String get shortPlanSha {
+    final s = planSha.trim();
+    if (s.isEmpty) return '';
+    return s.length > 7 ? s.substring(0, 7) : s;
   }
 
   /// Best active-model tag for Flag Moment export ('' when Jetlink absent).
@@ -170,6 +189,9 @@ class JetlinkState {
         drops: drops,
         transport: transport,
         activeModelTag: activeModelTag,
+        tempC: tempC,
+        p95Ms: p95Ms,
+        planSha: planSha,
       );
 }
 
@@ -317,6 +339,53 @@ void applyJetlinkMap(JetlinkState target, Map<String, dynamic>? data) {
       data['activePlan'] ??
       data['modelTag'];
   target.activeModelTag = tag is String ? tag.trim() : '';
+  target.tempC = _num(
+    _firstKey(data, const ['tempC', 'temp_c', 'socTempC', 'jetsonTempC']),
+  );
+  target.p95Ms = _num(
+    _firstKey(data, const ['p95Ms', 'p95_ms', 'frameTimeP95Ms']),
+  );
+  final sha = _firstKey(
+    data,
+    const ['planSha', 'plan_sha', 'modelSha', 'model_sha', 'sha'],
+  );
+  target.planSha = sha is String ? sha.trim() : '';
+}
+
+/// Silent model/thermal health dot state for the existing Jetlink pill.
+enum JetlinkHealthStatus {
+  /// Emerald (#10B981): Springbock LoRA live (<30 ms, <70°C), YOLO healthy.
+  springbockHealthy,
+
+  /// Soft Amber (#F59E0B): jetlink-objdetd paused/degraded or high latency/temp
+  /// while Springbock remains active at 20 Hz.
+  objdetDegraded,
+
+  /// Steel Blue (#60A5FA): Chronos 1.1 local fallback active.
+  chronosFallback,
+}
+
+/// Classify the silent 6 dp Jetlink pill health dot from Jetlink + YOLO state.
+JetlinkHealthStatus evaluateJetlinkHealth(
+  JetlinkState jl, {
+  String yoloStatus = '',
+  double? tempC,
+}) {
+  if (jl.fallbackActive && !jl.bigActive) {
+    return JetlinkHealthStatus.chronosFallback;
+  }
+  final st = yoloStatus.trim().toLowerCase();
+  if (st == 'paused_budget' ||
+      st == 'paused_thermal' ||
+      st == 'no_frame' ||
+      st == 'degraded') {
+    return JetlinkHealthStatus.objdetDegraded;
+  }
+  final t = (tempC != null && tempC > 0) ? tempC : jl.tempC;
+  if (t >= 70.0 || jl.frameTimeMs >= 30.0) {
+    return JetlinkHealthStatus.objdetDegraded;
+  }
+  return JetlinkHealthStatus.springbockHealthy;
 }
 
 // -- PR #9 / PR #10 route source + hold reason --

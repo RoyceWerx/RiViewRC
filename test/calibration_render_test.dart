@@ -102,4 +102,92 @@ void main() {
     }
     tester.view.reset();
   });
+
+  testWidgets('render v2 slowdown + YOLO bumper-snap calibration frame',
+      (tester) async {
+    if (Platform.environment['CALIB_V2_RENDER'] != '1') return;
+    final fontLoader = FontLoader('Roboto');
+    final fontData = File('assets/fonts/Roboto.ttf').readAsBytesSync();
+    fontLoader.addFont(Future.value(ByteData.sublistView(fontData)));
+    await fontLoader.load();
+
+    final j = json.decode(File('$_dir/seg7_f1010.json').readAsStringSync())
+        as Map<String, dynamic>;
+    final bytes = File('$_dir/seg7_f1010.png').readAsBytesSync();
+    final codec = await tester.runAsync(() => ui.instantiateImageCodec(bytes));
+    final frame = (await tester.runAsync(() => codec!.getNextFrame()))!.image;
+
+    tester.view.physicalSize = const Size(1344, 760);
+    tester.view.devicePixelRatio = 1.0;
+
+    final state = _stateFrom(j);
+    state.enabled = true;
+    state.longActive = true;
+    state.status = UIStatus.engaged;
+    state.vEgo = 8.9; // ~20 mph approaching 12 mph roundabout slowdown
+    state.vEgoCluster = 8.9;
+    state.aEgo = -1.35; // Rivian emerald regen micro-bar
+    state.applyJetlink({
+      'bigActive': true,
+      'fallbackActive': false,
+      'modelName': 'Springbock',
+      'frameTimeMs': 18.4,
+      'p95Ms': 21.2,
+      'planSha': '9a4f2c1b',
+      'tempC': 58.0,
+      'transport': 'usb',
+    });
+    state.applyNavGuided({
+      'enabled': true,
+      'active': true,
+      'maneuverKind': 'roundabout',
+      'maneuverDirection': 'right',
+      'maneuverDistance': 12.5,
+      'targetSpeed': 5.36, // 12 mph
+      'routeSource': 'rivian_google_maps',
+    });
+    // Pixel-exact YOLO box for the real white F-150 pickup in seg7_f1010.png
+    state.applyYoloObjects({
+      'v': 1,
+      'ts_ms': DateTime.now().millisecondsSinceEpoch,
+      'hz': 20.0,
+      'status': 'ok',
+      'det_ms': 8.1,
+      'objs': [
+        {
+          'id': 501,
+          'cls': 3, // pickup/truck
+          'conf': 0.94,
+          'box': [0.525, 0.270, 0.652, 0.422],
+        },
+      ],
+    });
+    state.notifyNow();
+
+    final ux = HudUxController(persistPreferences: false)
+      ..toggleTelemetryStrip(); // keep top-right Jetlink pill visible
+    final key = GlobalKey();
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(fontFamily: 'Roboto'),
+      home: RepaintBoundary(
+        key: key,
+        child: AugmentedRoadView(
+          uiState: state,
+          uxController: ux,
+          background: RawImage(image: frame, fit: BoxFit.cover),
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 100));
+    final boundary =
+        key.currentContext!.findRenderObject() as RenderRepaintBoundary;
+    final img = await tester.runAsync(() => boundary.toImage(pixelRatio: 1.0));
+    final png = await tester.runAsync(
+        () => img!.toByteData(format: ui.ImageByteFormat.png));
+    File('/workspace/RiViewRC/calibration_out/cal_v2_slowdown_yolo.png')
+        .writeAsBytesSync(png!.buffer.asUint8List());
+    ux.dispose();
+    await tester.pumpWidget(const SizedBox());
+    tester.view.reset();
+  });
 }

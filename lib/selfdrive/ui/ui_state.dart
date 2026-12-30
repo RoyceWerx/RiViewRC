@@ -39,6 +39,10 @@ class UIState extends ChangeNotifier {
   bool leftBlinker = false;
   bool rightBlinker = false;
   bool brakePressed = false;
+  String gearShifter = '';
+  bool standstill = false;
+  bool steeringPressed = false;
+  bool longActive = false;
 
   // optional route identifier (for Flag Moment metadata)
   String routeName = '';
@@ -103,7 +107,32 @@ class UIState extends ChangeNotifier {
   // Future Jetson YOLO sidecar detections (`jetlinkDetections`, or `objs`
   // embedded in a liveTracks message). Normalized road-cam boxes.
   List<YoloObject> yoloObjects = const [];
+  String yoloStatus = '';
+  double yoloDetMs = 0.0;
+  double yoloHz = 0.0;
+  int yoloPayloadTsMs = 0;
+  int yoloReceivedAtMs = 0;
+  double yoloTempC = 0.0;
   String activeScenario = '';
+
+  /// True when YOLO detections arrived within [maxAgeMs] (default 600 ms).
+  bool isYoloFresh({int? nowMs, int maxAgeMs = 600}) {
+    if (yoloObjects.isEmpty || yoloReceivedAtMs <= 0) return false;
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    return (now - yoloReceivedAtMs) <= maxAgeMs;
+  }
+
+  /// Jetlink p95 latency in ms (explicit telemetry p95, else computed from
+  /// rolling latency samples, else current frameTimeMs).
+  double get jetlinkP95Ms {
+    if (jetlink.p95Ms > 0) return jetlink.p95Ms;
+    if (jetlinkLatencyHistory.isNotEmpty) {
+      final sorted = [...jetlinkLatencyHistory]..sort();
+      final idx = ((sorted.length - 1) * 0.95).ceil().clamp(0, sorted.length - 1);
+      return sorted[idx];
+    }
+    return jetlink.frameTimeMs;
+  }
 
   // longitudinalPlan
   bool allowThrottle = true;
@@ -187,6 +216,33 @@ class UIState extends ChangeNotifier {
     }
     if (data.containsKey('brakePressed')) {
       brakePressed = parseBoolParam(data['brakePressed']) ?? false;
+    }
+    if (data.containsKey('gearShifter')) {
+      final g = data['gearShifter'];
+      if (g is String) {
+        gearShifter = g.trim().toLowerCase();
+      } else if (g is num) {
+        gearShifter = switch (g.toInt()) {
+          1 => 'park',
+          2 => 'drive',
+          3 => 'neutral',
+          4 => 'reverse',
+          _ => '',
+        };
+      }
+    }
+    if (data.containsKey('standstill')) {
+      standstill = parseBoolParam(data['standstill']) ?? false;
+    }
+    if (data.containsKey('steeringPressed')) {
+      steeringPressed = parseBoolParam(data['steeringPressed']) ?? false;
+    }
+    // no notify — picked up on next modelV2
+  }
+
+  void applyCarControl(Map<String, dynamic> data) {
+    if (data.containsKey('longActive')) {
+      longActive = parseBoolParam(data['longActive']) ?? longActive;
     }
     // no notify — picked up on next modelV2
   }
@@ -290,18 +346,30 @@ class UIState extends ChangeNotifier {
     }
   }
 
-  /// Future Jetson YOLO sidecar: `{objs: [{id, cls, conf, box: [x1,y1,x2,y2]}]}`
+  /// Future Jetson YOLO sidecar: `{v, ts_ms, hz, status, det_ms, objs: [{id, cls, conf, box: [x1,y1,x2,y2]}]}`
   /// (normalized 0..1 road-cam coords). Also accepts a bare list.
-  void applyYoloObjects(dynamic payload) {
+  void applyYoloObjects(dynamic payload, {int? nowMs}) {
     List? list;
     if (payload is List) {
       list = payload;
+      yoloStatus = list.isNotEmpty ? 'ok' : '';
     } else if (payload is Map) {
+      final st = payload['status'];
+      if (st is String) yoloStatus = st.trim().toLowerCase();
+      final det = payload['det_ms'] ?? payload['detMs'];
+      if (det is num) yoloDetMs = det.toDouble();
+      final hz = payload['hz'];
+      if (hz is num) yoloHz = hz.toDouble();
+      final ts = payload['ts_ms'] ?? payload['tsMs'];
+      if (ts is num) yoloPayloadTsMs = ts.toInt();
+      final tc = payload['temp_c'] ?? payload['tempC'];
+      if (tc is num) yoloTempC = tc.toDouble();
       final o = payload['objs'] ?? payload['objects'] ?? payload['detections'];
       if (o is List) list = o;
     }
     if (list == null) {
       yoloObjects = const [];
+      yoloReceivedAtMs = 0;
       return;
     }
     final out = <YoloObject>[];
@@ -312,11 +380,17 @@ class UIState extends ChangeNotifier {
       if (obj != null) out.add(obj);
     }
     yoloObjects = out;
+    yoloReceivedAtMs = out.isNotEmpty
+        ? (nowMs ?? DateTime.now().millisecondsSinceEpoch)
+        : 0;
     // no notify — picked up on next modelV2
   }
 
   void applyLongitudinalPlan(Map<String, dynamic> data) {
     allowThrottle = data['allowThrottle'] as bool? ?? true;
+    if (data.containsKey('longActive')) {
+      longActive = parseBoolParam(data['longActive']) ?? longActive;
+    }
     // no notify — picked up on next modelV2
   }
 

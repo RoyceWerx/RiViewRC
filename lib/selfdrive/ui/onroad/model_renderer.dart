@@ -56,6 +56,112 @@ class LeadVehicle {
 
 // -- the painter --
 
+/// Computed geometry & color parameters for the perspective-flat asphalt
+/// slowdown / stop-line floor bar projected along the live AR path ribbon.
+class AsphaltSlowdownBarSpec {
+  final double distanceM;
+  final double? targetSpeedMs; // null => STOP (stopped/slow lead)
+  final bool tight;
+  final double tightness; // 0..1 smooth blend from normal -> tight
+  final bool chronosFallback;
+
+  const AsphaltSlowdownBarSpec({
+    required this.distanceM,
+    required this.targetSpeedMs,
+    required this.tight,
+    required this.tightness,
+    required this.chronosFallback,
+  });
+
+  /// Core bar color before alpha modulation (never strobes/flashes).
+  Color get coreColor {
+    final normal =
+        chronosFallback ? const Color(0xFFF59E0B) : const Color(0xFF22D3EE);
+    if (tightness <= 0.01) return normal;
+    final warm = Color.lerp(
+      const Color(0xFFF59E0B),
+      const Color(0xFFFF5A36),
+      tightness,
+    )!;
+    return Color.lerp(normal, warm, tightness)!;
+  }
+
+  double get strokeWidth => 2.5 + 0.5 * tightness;
+
+  double coreAlpha({required bool nightStealth}) =>
+      nightStealth ? 0.42 : 0.90;
+
+  double skirtAlpha({required bool nightStealth}) =>
+      nightStealth ? 0.07 : 0.16;
+
+  String labelText({required bool isMetric}) {
+    final ts = targetSpeedMs;
+    if (ts == null || ts <= 0.4) return 'STOP';
+    if (isMetric) return '${(ts * msToKph).round()} km/h';
+    return '${(ts * msToMph).round()} mph';
+  }
+}
+
+/// Pure helper deciding when and where to project the asphalt slowdown /
+/// stop-line floor bar onto the real road surface.
+AsphaltSlowdownBarSpec? computeSlowdownBarSpec(UIState state) {
+  final ng = state.navGuided;
+  final chronos = state.jetlink.present &&
+      state.jetlink.fallbackActive &&
+      !state.jetlink.bigActive;
+
+  double? navDist;
+  double? navTargetMs;
+  if (ng.active &&
+      ng.targetSpeedMs > 0 &&
+      state.vEgo > ng.targetSpeedMs + 0.9 &&
+      ng.maneuverDistance > 0 &&
+      ng.maneuverDistance <= 120.0) {
+    navDist = ng.maneuverDistance.clamp(5.0, 95.0);
+    navTargetMs = ng.targetSpeedMs;
+  }
+
+  double? leadDist;
+  double? leadTargetMs;
+  double leadTtc = double.infinity;
+  final l1 = state.leadOne;
+  if (l1 != null && leadIsPresent(l1)) {
+    final rawD = (l1['dRel'] as num?)?.toDouble() ?? 999.0;
+    final fromRadar = l1.containsKey('present') || l1.containsKey('radar');
+    final dCam = rawD + (fromRadar ? kRadarToCamera : 0.0);
+    final vRel = (l1['vRel'] as num?)?.toDouble() ?? 0.0;
+    if (dCam <= 65.0 &&
+        state.vEgo > 2.5 &&
+        (state.aEgo < -0.6 || vRel < -2.0)) {
+      leadDist = (dCam - 2.5).clamp(4.0, 65.0);
+      final leadAbsV = max(0.0, state.vEgo + vRel);
+      leadTargetMs = leadAbsV < 1.5 ? null : leadAbsV;
+      if (vRel < -0.1) leadTtc = dCam / (-vRel);
+    }
+  }
+
+  if (navDist == null && leadDist == null) return null;
+
+  final bool useLead = leadDist != null && (navDist == null || leadDist < navDist);
+  final dist = useLead ? leadDist : navDist!;
+  final targetMs = useLead ? leadTargetMs : navTargetMs;
+
+  // Tight closing rate: aEgo < -1.8 m/s^2 or TTC < 2.2 s (smooth blend, no strobe)
+  final decelTight = ((-state.aEgo - 1.2) / 1.2).clamp(0.0, 1.0);
+  final ttcTight =
+      leadTtc.isFinite ? ((3.2 - leadTtc) / 1.4).clamp(0.0, 1.0) : 0.0;
+  final tightness = max(decelTight, ttcTight);
+  final tight = state.aEgo < -1.8 || leadTtc < 2.2;
+
+  return AsphaltSlowdownBarSpec(
+    distanceM: dist,
+    targetSpeedMs: targetMs,
+    tight: tight,
+    tightness: tightness,
+    chronosFallback: chronos,
+  );
+}
+
 class ModelRendererPainter extends CustomPainter {
   final UIState state;
   final List<List<double>> carSpaceTransform;
@@ -145,8 +251,9 @@ class ModelRendererPainter extends CustomPainter {
     _drawPath(canvas, pathPoly);
     if (arEnabled) {
       _drawPathFeather(canvas, pathPoly);
+      _drawSlowdownFloorBar(canvas);
       if (!arMinimal) _drawFlowingChevrons(canvas);
-      _drawArTracks(canvas);
+      _drawArTracks(canvas, size);
       _drawYoloBoxes(canvas, size);
       _drawBlindspotEdgeGlow(canvas, size);
       _drawStateAccent(canvas, size);
@@ -759,7 +866,125 @@ extension _CameraArOverlays on ModelRendererPainter {
     return tmp.snapshot.tracks;
   }
 
-  void _drawArTracks(Canvas canvas) {
+  Size get _effectiveVideoFrameSize =>
+      state.deviceType == 'mici' ? const Size(1344, 760) : videoFrameSize;
+
+  Rect _yoloBoxToScreenRect(List<double> box, Size size) {
+    final vf = _effectiveVideoFrameSize;
+    final vw = vf.width, vh = vf.height;
+    final cover = max(size.width / vw, size.height / vh);
+    final offX = (size.width - vw * cover) / 2;
+    final offY = (size.height - vh * cover) / 2;
+    final x1 = offX + box[0] * vw * cover;
+    final y1 = offY + box[1] * vh * cover;
+    final x2 = offX + box[2] * vw * cover;
+    final y2 = offY + box[3] * vh * cover;
+    return Rect.fromLTRB(min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2));
+  }
+
+  /// Perspective-flat transverse slowdown / stop-line floor bar painted on the
+  /// real asphalt at the projected target-speed / braking distance.
+  void _drawSlowdownFloorBar(Canvas canvas) {
+    final spec = computeSlowdownBarSpec(state);
+    if (spec == null) return;
+
+    final dBar = spec.distanceM;
+    final yCenter = _pathYAt(dBar);
+    const halfW = 0.95;
+    final pL = _ground(dBar, yCenter - halfW);
+    final pR = _ground(dBar, yCenter + halfW);
+    if (pL == null || pR == null) return;
+
+    final dBack = max(2.0, dBar - 1.5);
+    final yBack = _pathYAt(dBack);
+    final bL = _ground(dBack, yBack - halfW);
+    final bR = _ground(dBack, yBack + halfW);
+
+    final coreColor = spec.coreColor;
+    final coreA = spec.coreAlpha(nightStealth: nightStealth);
+    final skirtA = spec.skirtAlpha(nightStealth: nightStealth);
+
+    // 1.5 m perspective-flat gradient skirt fading behind the line
+    if (bL != null && bR != null) {
+      final skirtPath = ui.Path()
+        ..moveTo(pL.dx, pL.dy)
+        ..lineTo(pR.dx, pR.dy)
+        ..lineTo(bR.dx, bR.dy)
+        ..lineTo(bL.dx, bL.dy)
+        ..close();
+      final midFront = Offset((pL.dx + pR.dx) * 0.5, (pL.dy + pR.dy) * 0.5);
+      final midBack = Offset((bL.dx + bR.dx) * 0.5, (bL.dy + bR.dy) * 0.5);
+      canvas.drawPath(
+        skirtPath,
+        Paint()
+          ..shader = ui.Gradient.linear(
+            midFront,
+            midBack,
+            [
+              coreColor.withValues(alpha: skirtA),
+              coreColor.withValues(alpha: 0.0),
+            ],
+          ),
+      );
+    }
+
+    // Subtle soft glow ONLY when not in Night Stealth (zero bloom at night)
+    if (!nightStealth) {
+      canvas.drawLine(
+        pL,
+        pR,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = spec.strokeWidth + 4.5
+          ..strokeCap = StrokeCap.round
+          ..color = coreColor.withValues(alpha: 0.22)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4),
+      );
+    }
+
+    // Crisp transverse floor bar core (2.5 px normal, 3.0 px tight)
+    canvas.drawLine(
+      pL,
+      pR,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = spec.strokeWidth
+        ..strokeCap = StrokeCap.round
+        ..color = coreColor.withValues(alpha: coreA),
+    );
+
+    // Target speed label right-aligned on outer edge — omit if bar < 40 px wide
+    final barWidthPx = (pR.dx - pL.dx).abs();
+    if (barWidthPx >= 40.0) {
+      final scale = (contentRect.height / 1080.0).clamp(0.65, 1.4).toDouble();
+      final label = spec.labelText(isMetric: state.isMetric);
+      final textAlpha = nightStealth ? 0.52 : 0.80;
+      final rightPt = pR.dx >= pL.dx ? pR : pL;
+      final tp = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: textAlpha),
+            fontSize: 12.0 * scale,
+            fontWeight: FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
+            shadows: nightStealth
+                ? null
+                : const [
+                    Shadow(color: Color(0xCC000000), blurRadius: 1.0, offset: Offset(0, 1)),
+                    Shadow(color: Color(0xCC000000), blurRadius: 1.0, offset: Offset(1, 0)),
+                  ],
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final tx = min(rightPt.dx + 6.0 * scale, contentRect.right - tp.width - 4.0);
+      final ty = rightPt.dy - tp.height * 0.5;
+      tp.paint(canvas, Offset(tx, ty));
+    }
+  }
+
+  void _drawArTracks(Canvas canvas, Size size) {
     final tracks = [..._tracksForPaint()]
       ..sort((a, b) => b.dRel.compareTo(a.dRel));
     final badgeRects = <Rect>[];
@@ -767,9 +992,9 @@ extension _CameraArOverlays on ModelRendererPainter {
       if (t.alpha <= 0.02) continue;
       if (t.dRel < 1.0 || t.dRel > 120) continue;
       if (t.isLead) {
-        _drawLeadCradle(canvas, t, badgeRects);
+        _drawLeadCradle(canvas, size, t, badgeRects);
       } else {
-        _drawAdjacentBrackets(canvas, t, badgeRects);
+        _drawAdjacentBrackets(canvas, size, t, badgeRects);
       }
     }
   }
@@ -781,12 +1006,79 @@ extension _CameraArOverlays on ModelRendererPainter {
     return _runnerAccent;
   }
 
-  void _drawLeadCradle(Canvas canvas, SmoothedTrack t, List<Rect> badges) {
+  static const Color _vulnerableAmber = Color(0xFFFFB020);
+
+  void _drawLeadCradle(
+      Canvas canvas, Size size, SmoothedTrack t, List<Rect> badges) {
     final yR = -t.yRel;
-    final color = _leadColor(t);
+    final isVulnerable =
+        t.snappedCls == 5 || t.snappedCls == 6 || t.label == 'MOTO' || t.label == 'PED';
+    final color = isVulnerable ? _vulnerableAmber : _leadColor(t);
     final a = t.alpha;
+    final nightCap = isVulnerable ? 0.70 : 0.55;
+    final coreAlpha = (nightStealth ? nightCap : 0.95) * a;
+    final isHeavy = t.snappedCls == 3 ||
+        t.snappedCls == 4 ||
+        t.label == 'SEMI' ||
+        t.label == 'TRUCK';
+
+    final sb = t.snappedBox;
+    if (sb != null && sb.length >= 4) {
+      // Pixel-exact YOLO bumper-snapped U-cradle hugging y2 across [x1..x2]
+      final rect = _yoloBoxToScreenRect(sb, size);
+      final left = rect.left;
+      final right = rect.right;
+      final y2 = rect.bottom;
+      final w = (right - left).clamp(16.0, size.width * 0.85);
+      final dip = (w * 0.08).clamp(4.0, 14.0);
+      final hook = (w * 0.10).clamp(5.0, 16.0);
+      final pts = <Offset>[];
+      pts.add(Offset(left, y2 - hook));
+      for (var i = 0; i <= 16; i++) {
+        final u = i / 16.0;
+        final x = left + w * u;
+        final curve = sin(pi * u);
+        pts.add(Offset(x, y2 + dip * curve));
+      }
+      pts.add(Offset(right, y2 - hook));
+
+      if (!nightStealth) {
+        _strokePolyline(
+          canvas,
+          pts,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = isHeavy ? 10.0 : 8.5
+            ..strokeCap = StrokeCap.round
+            ..color = color.withValues(alpha: 0.28 * a)
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+        );
+      }
+      _strokePolyline(
+        canvas,
+        pts,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = isHeavy ? 3.4 : 3.0
+          ..strokeCap = StrokeCap.round
+          ..color = color.withValues(alpha: coreAlpha),
+      );
+      final anchor = Offset(rect.center.dx, rect.top);
+      _drawBadge(
+        canvas,
+        anchor,
+        t,
+        color,
+        a,
+        badges,
+        compact: t.dRel >= 45.0,
+      );
+      return;
+    }
+
+    // Calibrated radar-only fallback U-cradle
     final pts = <Offset>[];
-    const halfW = 1.05;
+    final halfW = isHeavy ? 1.25 : 1.05;
     for (var i = 0; i <= 16; i++) {
       final th = pi * i / 16;
       final lateral = yR + halfW * cos(th);
@@ -812,23 +1104,104 @@ extension _CameraArOverlays on ModelRendererPainter {
         pts,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 3.0
+          ..strokeWidth = isHeavy ? 3.4 : 3.0
           ..strokeCap = StrokeCap.round
-          ..color = color.withValues(alpha: (nightStealth ? 0.7 : 0.95) * a),
+          ..color = color.withValues(alpha: coreAlpha),
       );
     }
     final anchor = _ground(t.dRel, yR, lift: 1.7);
     if (anchor != null) {
-      _drawBadge(canvas, anchor, t, color, a, badges, compact: false);
+      _drawBadge(
+        canvas,
+        anchor,
+        t,
+        color,
+        a,
+        badges,
+        compact: t.dRel >= 45.0,
+      );
     }
   }
 
-  void _drawAdjacentBrackets(Canvas canvas, SmoothedTrack t, List<Rect> badges) {
+  void _drawVulnerableArc(Canvas canvas, Rect rect, double alpha) {
+    final a = (nightStealth ? 0.70 : 0.95) * alpha;
+    final w = (rect.width).clamp(14.0, 260.0);
+    final dip = (w * 0.14).clamp(4.0, 12.0);
+    final pts = <Offset>[];
+    for (var i = 0; i <= 12; i++) {
+      final u = i / 12.0;
+      pts.add(Offset(rect.left + w * u, rect.bottom + dip * sin(pi * u)));
+    }
+    _strokePolyline(
+      canvas,
+      pts,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.2
+        ..strokeCap = StrokeCap.round
+        ..color = _vulnerableAmber.withValues(alpha: a),
+    );
+  }
+
+  void _drawAdjacentBrackets(
+      Canvas canvas, Size size, SmoothedTrack t, List<Rect> badges) {
     final yR = -t.yRel;
     final closing = t.vRel < -1.5;
-    final color = closing ? (t.vRel < -3.0 ? _arCrimson : _arAmber) : _arSlate;
+    final isVulnerable =
+        t.snappedCls == 5 || t.snappedCls == 6 || t.label == 'MOTO' || t.label == 'PED';
+    final isHeavy = t.snappedCls == 3 ||
+        t.snappedCls == 4 ||
+        t.label == 'SEMI' ||
+        t.label == 'TRUCK';
+    final color = isVulnerable
+        ? _vulnerableAmber
+        : (closing ? (t.vRel < -3.0 ? _arCrimson : _arAmber) : _arSlate);
     final a = t.alpha * (t.dRel > 80 ? 0.6 : 1.0);
-    final halfW = t.label == 'SEMI' || t.label == 'TRUCK' ? 1.2 : 0.95;
+    final nightCap = isVulnerable ? 0.70 : 0.35;
+
+    final sb = t.snappedBox;
+    if (sb != null && sb.length >= 4) {
+      final rect = _yoloBoxToScreenRect(sb, size);
+      if (isVulnerable) {
+        _drawVulnerableArc(canvas, rect, a);
+      } else {
+        final leg = (rect.width * 0.30).clamp(5.0, 28.0).toDouble();
+        final vLeg = (rect.height * 0.28).clamp(5.0, 26.0).toDouble();
+        final paint = Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = isHeavy ? 2.6 : 2.2
+          ..strokeCap = StrokeCap.round
+          ..color = color.withValues(alpha: (nightStealth ? nightCap : 0.9) * a);
+        canvas.drawPath(
+          ui.Path()
+            ..moveTo(rect.left, rect.bottom - vLeg)
+            ..lineTo(rect.left, rect.bottom)
+            ..lineTo(rect.left + leg, rect.bottom),
+          paint,
+        );
+        canvas.drawPath(
+          ui.Path()
+            ..moveTo(rect.right, rect.bottom - vLeg)
+            ..lineTo(rect.right, rect.bottom)
+            ..lineTo(rect.right - leg, rect.bottom),
+          paint,
+        );
+      }
+      final distant = t.dRel > 60;
+      if (arMinimal && !closing && !isVulnerable) return;
+      _drawBadge(
+        canvas,
+        Offset(rect.center.dx, rect.top),
+        t,
+        color,
+        a,
+        badges,
+        compact: distant || !isVulnerable,
+      );
+      return;
+    }
+
+    final halfW = isHeavy ? 1.2 : 0.95;
     final hM = t.label == 'PED' ? 1.7 : 1.5;
     final tilt = (t.lateralVel * 0.08).clamp(-0.25, 0.25).toDouble();
 
@@ -842,9 +1215,9 @@ extension _CameraArOverlays on ModelRendererPainter {
 
     final paint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.2
+      ..strokeWidth = isHeavy ? 2.6 : 2.2
       ..strokeCap = StrokeCap.round
-      ..color = color.withValues(alpha: (nightStealth ? 0.6 : 0.9) * a);
+      ..color = color.withValues(alpha: (nightStealth ? nightCap : 0.9) * a);
     final wPx = (br.dx - bl.dx).abs();
     final leg = (wPx * 0.32).clamp(4.0, 26.0).toDouble();
     final vLeg = ((bl.dy - tl.dy).abs() * 0.35).clamp(4.0, 26.0).toDouble();
@@ -968,53 +1341,49 @@ extension _CameraArOverlays on ModelRendererPainter {
     tp.paint(canvas, Offset(rect.left + padH, rect.top + padV));
   }
 
-  // -- future YOLO boxes (normalized road-cam coords, BoxFit.cover mapped) --
+  // -- unmatched YOLO-only detections (normalized road-cam coords, BoxFit.cover) --
+  // Never draws 4-sided boxes: vulnerable users (moto/ped) get a crisp 2.2 px
+  // Warm Amber under-foot/tire arc; vehicles get subtle bottom L-brackets only.
   void _drawYoloBoxes(Canvas canvas, Size size) {
-    final objs = snapshot?.yoloObjects ?? state.yoloObjects;
+    final objs = snapshot != null
+        ? snapshot!.yoloObjects
+        : (state.isYoloFresh() ? state.yoloObjects : const <YoloObject>[]);
     if (objs.isEmpty) return;
-    final vw = videoFrameSize.width, vh = videoFrameSize.height;
-    final cover = max(size.width / vw, size.height / vh);
-    final offX = (size.width - vw * cover) / 2,
-        offY = (size.height - vh * cover) / 2;
+    final matchedIndices = snapshot?.matchedYoloIndices ?? const <int>{};
     final trackIds = _tracksForPaint().map((t) => t.id).toSet();
-    for (final o in objs) {
+    for (var i = 0; i < objs.length; i++) {
+      if (matchedIndices.contains(i)) continue;
+      final o = objs[i];
       if (o.conf < 0.35) continue;
       if (trackIds.contains(o.id)) continue;
-      final x1 = offX + o.box[0] * vw * cover;
-      final y1 = offY + o.box[1] * vh * cover;
-      final x2 = offX + o.box[2] * vw * cover;
-      final y2 = offY + o.box[3] * vh * cover;
-      final rect = Rect.fromLTRB(
-          min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2));
-      final color = o.cls == 6 ? _arAmber : _arSlate;
-      final leg = (rect.width * 0.3).clamp(4.0, 24.0).toDouble();
+      final rect = _yoloBoxToScreenRect(o.box, size);
+      final isVulnerable = o.cls == 5 || o.cls == 6;
+      if (isVulnerable) {
+        _drawVulnerableArc(canvas, rect, 1.0);
+        continue;
+      }
+      final isHeavy = o.cls == 3 || o.cls == 4;
+      final leg = (rect.width * 0.28).clamp(4.0, 24.0).toDouble();
+      final vLeg = (rect.height * 0.24).clamp(4.0, 22.0).toDouble();
       final paint = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.2
-        ..color = color.withValues(alpha: nightStealth ? 0.6 : 0.9);
+        ..strokeWidth = isHeavy ? 2.6 : 2.2
+        ..strokeCap = StrokeCap.round
+        ..color = _arSlate.withValues(alpha: nightStealth ? 0.35 : 0.85);
       canvas.drawPath(
-          ui.Path()
-            ..moveTo(rect.left, rect.bottom - leg)
-            ..lineTo(rect.left, rect.bottom)
-            ..lineTo(rect.left + leg, rect.bottom),
-          paint);
+        ui.Path()
+          ..moveTo(rect.left, rect.bottom - vLeg)
+          ..lineTo(rect.left, rect.bottom)
+          ..lineTo(rect.left + leg, rect.bottom),
+        paint,
+      );
       canvas.drawPath(
-          ui.Path()
-            ..moveTo(rect.right, rect.bottom - leg)
-            ..lineTo(rect.right, rect.bottom)
-            ..lineTo(rect.right - leg, rect.bottom),
-          paint);
-      final tp = TextPainter(
-        text: TextSpan(
-            text: yoloClassName(o.cls),
-            style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.9),
-                fontSize: 13,
-                fontWeight: FontWeight.w600)),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      tp.paint(
-          canvas, Offset(rect.center.dx - tp.width / 2, rect.top - tp.height - 3));
+        ui.Path()
+          ..moveTo(rect.right, rect.bottom - vLeg)
+          ..lineTo(rect.right, rect.bottom)
+          ..lineTo(rect.right - leg, rect.bottom),
+        paint,
+      );
     }
   }
 
@@ -1208,10 +1577,44 @@ class _CameraArModelLayerState extends State<CameraArModelLayer>
       .toString()
       .contains('TestWidgetsFlutterBinding');
 
+  /// Project radar-frame (dRel, yRel) to normalized [0..1] road-camera (u, v)
+  /// so jetlinkDetections boxes can be spatially matched to radar tracks even
+  /// when tracker IDs differ.
+  (double, double)? _projectToNormalizedCam(double dRel, double yRel) {
+    final m = widget.carSpaceTransform;
+    if (m.length < 3) return null;
+    final z = widget.state.calibHeight.isNotEmpty
+        ? widget.state.calibHeight[0]
+        : heightInit;
+    final yCar = -yRel;
+    final pz = m[2][0] * dRel + m[2][1] * yCar + m[2][2] * z;
+    if (pz <= 1e-4) return null;
+    final sx = (m[0][0] * dRel + m[0][1] * yCar + m[0][2] * z) / pz;
+    final sy = (m[1][0] * dRel + m[1][1] * yCar + m[1][2] * z) / pz;
+
+    final fullW = widget.contentRect.right + widget.contentRect.left;
+    final fullH = widget.contentRect.bottom + widget.contentRect.top;
+    if (fullW <= 1 || fullH <= 1) return null;
+    final vf = widget.state.deviceType == 'mici'
+        ? const Size(1344, 760)
+        : const Size(1920, 1080);
+    final cover = max(fullW / vf.width, fullH / vf.height);
+    final offX = (fullW - vf.width * cover) / 2;
+    final offY = (fullH - vf.height * cover) / 2;
+    final u = (sx - offX) / (vf.width * cover);
+    final v = (sy - offY) / (vf.height * cover);
+    if (!u.isFinite || !v.isFinite) return null;
+    return (u, v);
+  }
+
   @override
   void initState() {
     super.initState();
-    _snapshot = _interp.step(widget.state, 0);
+    _snapshot = _interp.step(
+      widget.state,
+      0,
+      projectToNormalizedCam: _projectToNormalizedCam,
+    );
     // A perpetual ticker would keep pumpAndSettle from ever settling in widget
     // tests; there, UIState notifications drive interpolation instead.
     if (!_inWidgetTest) {
@@ -1223,7 +1626,11 @@ class _CameraArModelLayerState extends State<CameraArModelLayer>
     var dt = (elapsed - _last).inMicroseconds / 1e6;
     _last = elapsed;
     if (dt <= 0 || dt > 0.25) dt = 1 / 60;
-    _snapshot = _interp.step(widget.state, dt);
+    _snapshot = _interp.step(
+      widget.state,
+      dt,
+      projectToNormalizedCam: _projectToNormalizedCam,
+    );
     _frame.value++;
   }
 
@@ -1231,7 +1638,11 @@ class _CameraArModelLayerState extends State<CameraArModelLayer>
   void didUpdateWidget(CameraArModelLayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_ticker == null) {
-      _snapshot = _interp.step(widget.state, 1 / 60);
+      _snapshot = _interp.step(
+        widget.state,
+        1 / 60,
+        projectToNormalizedCam: _projectToNormalizedCam,
+      );
     }
   }
 

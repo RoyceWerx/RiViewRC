@@ -13,6 +13,7 @@ import 'package:opview/selfdrive/ui/nav_guided.dart';
 import 'dart:io';
 
 import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
+import 'package:opview/selfdrive/ui/onroad/flagged_moments.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
@@ -60,6 +61,8 @@ class _DemoModeScreenState extends State<DemoModeScreen>
   bool _exitLanePrep = false;
   bool _bsmBlocksExit = false;
   int _blockReasonIdx = 0; // cycles non-exit hold reasons
+  int _yoloFusionMode = 0; // 0 Off, 1 YOLO Fusion live, 2 YOLO Paused thermal
+  bool _parkReviewDemo = false;
   double _scenarioT = 0;
   int _latencyTick = 0;
   Duration _lastElapsed = Duration.zero;
@@ -152,6 +155,81 @@ class _DemoModeScreenState extends State<DemoModeScreen>
 
   void _toggleJetlink() {
     setState(() => _chronosFallback = !_chronosFallback);
+    _applyScenario();
+  }
+
+  void _cycleYoloFusion() {
+    setState(() => _yoloFusionMode = (_yoloFusionMode + 1) % 3);
+    _applyScenario();
+  }
+
+  void _toggleParkReviewDemo() {
+    setState(() => _parkReviewDemo = !_parkReviewDemo);
+    _uxController.setDemoParkOverride(_parkReviewDemo);
+    if (_parkReviewDemo && _uxController.flaggedMoments.unreviewedCount == 0) {
+      final now = DateTime.now().toUtc();
+      _uxController.flaggedMoments.flagMoment(
+        source: 'demo',
+        scenario: 'Roundabout',
+        speedMph: 14.2,
+        modelRunner: 'Springbock',
+        jetlinkLatencyMs: 20.8,
+        jetlinkP95Ms: 22.4,
+        planSha: '9a4f2c1',
+        steeringAngleDeg: 38.0,
+        lateralG: 0.34,
+        triggerMode: 'Auto',
+        maneuverCue: 'Roundabout · 12 mph',
+        routeSource: 'rivian_google_maps',
+        blockReason: 'driver_override',
+        maneuverType: 'roundabout',
+        maneuverDistanceM: 18.0,
+        activeModel: 'Springbock-v3',
+        eventSource: kFlagEventAutoOverride,
+        silent: true,
+        now: now.subtract(const Duration(minutes: 2)),
+      );
+      _uxController.flaggedMoments.flagMoment(
+        source: 'demo',
+        scenario: 'Turn Slowdown',
+        speedMph: 26.5,
+        modelRunner: 'Springbock',
+        jetlinkLatencyMs: 21.3,
+        jetlinkP95Ms: 22.4,
+        planSha: '9a4f2c1',
+        steeringAngleDeg: 6.0,
+        lateralG: 0.08,
+        triggerMode: 'Auto',
+        maneuverCue: 'Right turn · 15 mph',
+        routeSource: 'rivian_google_maps',
+        maneuverType: 'turn',
+        maneuverDistanceM: 32.0,
+        activeModel: 'Springbock-v3',
+        eventSource: kFlagEventAutoDecel,
+        silent: true,
+        now: now.subtract(const Duration(minutes: 1)),
+      );
+      _uxController.flaggedMoments.flagMoment(
+        source: 'demo',
+        scenario: 'Highway Exit',
+        speedMph: 58.0,
+        modelRunner: 'Chronos',
+        jetlinkLatencyMs: 0.0,
+        jetlinkP95Ms: 22.4,
+        planSha: 'chronos11',
+        steeringAngleDeg: -4.2,
+        lateralG: -0.05,
+        triggerMode: 'Blinker-Confirm',
+        maneuverCue: 'Exit right',
+        routeSource: 'mapbox_fallback',
+        maneuverType: 'exit',
+        maneuverDistanceM: 140.0,
+        activeModel: 'Chronos 1.1',
+        eventSource: kFlagEventAutoFallback,
+        silent: true,
+        now: now.subtract(const Duration(seconds: 25)),
+      );
+    }
     _applyScenario();
   }
 
@@ -472,22 +550,65 @@ class _DemoModeScreenState extends State<DemoModeScreen>
 
   void _applyJetlink(UIState s) {
     s.jetlink.present = true;
+    s.gearShifter = _parkReviewDemo ? 'park' : 'drive';
+    s.standstill = _parkReviewDemo;
+    if (_parkReviewDemo) {
+      s.vEgo = 0.0;
+      s.vEgoCluster = 0.0;
+      s.aEgo = 0.0;
+    }
     if (_chronosFallback) {
       s.jetlink.bigActive = false;
       s.jetlink.fallbackActive = true;
       s.jetlink.modelName = 'Chronos';
       s.jetlink.transport = '';
       s.jetlink.frameTimeMs = 0;
+      s.jetlink.planSha = 'chronos11';
+      s.jetlink.tempC = 54.0;
     } else {
       s.jetlink.bigActive = true;
       s.jetlink.fallbackActive = false;
       s.jetlink.modelName = 'Springbock';
       s.jetlink.transport = 'usb';
       s.jetlink.frameTimeMs = 21;
+      s.jetlink.planSha = '9a4f2c1b';
+      s.jetlink.tempC = _yoloFusionMode == 2 ? 74.2 : 58.0;
       _latencyTick++;
       if (_latencyTick % 12 == 0) {
         s.recordJetlinkLatency(21.0 + sin(_scenarioT * 2.2) * 1.8);
       }
+    }
+
+    if (_yoloFusionMode == 1) {
+      s.applyYoloObjects({
+        'v': 1,
+        'ts_ms': DateTime.now().millisecondsSinceEpoch,
+        'hz': 20.0,
+        'status': 'ok',
+        'det_ms': 8.4,
+        'objs': [
+          // Lead SUV matching leadOne
+          {'id': -1, 'cls': 2, 'conf': 0.94, 'box': [0.43, 0.44, 0.57, 0.57]},
+          // Adjacent left semi
+          {'id': -100, 'cls': 4, 'conf': 0.91, 'box': [0.18, 0.36, 0.36, 0.61]},
+          // Right-shoulder vulnerable motorcycle / pedestrian highlight
+          {'id': 9001, 'cls': 5, 'conf': 0.86, 'box': [0.68, 0.49, 0.74, 0.62]},
+        ],
+      });
+    } else if (_yoloFusionMode == 2) {
+      s.applyYoloObjects({
+        'v': 1,
+        'ts_ms': DateTime.now().millisecondsSinceEpoch,
+        'hz': 0.0,
+        'status': 'paused_thermal',
+        'det_ms': 0.0,
+        'temp_c': 74.2,
+        'objs': [],
+      });
+    } else {
+      s.yoloStatus = '';
+      s.yoloObjects = const [];
+      s.yoloReceivedAtMs = 0;
     }
   }
 
@@ -602,6 +723,10 @@ class _DemoModeScreenState extends State<DemoModeScreen>
                 onBsmBlocksExit: _toggleBsmBlocksExit,
                 onBlockReason: _cycleBlockReason,
                 onToggle: () => setState(() => _barOpen = !_barOpen),
+                yoloFusionMode: _yoloFusionMode,
+                parkReviewDemo: _parkReviewDemo,
+                onYoloFusion: _cycleYoloFusion,
+                onParkReviewDemo: _toggleParkReviewDemo,
                 onSelect: _select,
                 onJetlink: _toggleJetlink,
                 onFlickBlinker: _flickBlinker,
@@ -630,6 +755,10 @@ class _ScenarioBar extends StatelessWidget {
   final VoidCallback onExitLanePrep;
   final VoidCallback onBsmBlocksExit;
   final VoidCallback onBlockReason;
+  final int yoloFusionMode;
+  final bool parkReviewDemo;
+  final VoidCallback onYoloFusion;
+  final VoidCallback onParkReviewDemo;
 
   const _ScenarioBar({
     required this.open,
@@ -648,6 +777,10 @@ class _ScenarioBar extends StatelessWidget {
     required this.onExitLanePrep,
     required this.onBsmBlocksExit,
     required this.onBlockReason,
+    required this.yoloFusionMode,
+    required this.parkReviewDemo,
+    required this.onYoloFusion,
+    required this.onParkReviewDemo,
   });
 
   @override
@@ -800,6 +933,28 @@ class _ScenarioBar extends StatelessWidget {
                           selected: blockReasonIdx != 0,
                           accent: const Color(0xFFFFC46B),
                           onTap: onBlockReason,
+                        ),
+                        const SizedBox(width: 8),
+                        _Chip(
+                          key: const Key('demo-yolo-fusion'),
+                          label: switch (yoloFusionMode) {
+                            1 => 'YOLO Fusion',
+                            2 => 'YOLO Paused',
+                            _ => 'YOLO: Off',
+                          },
+                          selected: yoloFusionMode != 0,
+                          accent: yoloFusionMode == 2
+                              ? const Color(0xFFF59E0B)
+                              : const Color(0xFF22D3EE),
+                          onTap: onYoloFusion,
+                        ),
+                        const SizedBox(width: 8),
+                        _Chip(
+                          key: const Key('demo-park-review'),
+                          label: parkReviewDemo ? 'Park Review ✓' : 'Park Review',
+                          selected: parkReviewDemo,
+                          accent: const Color(0xFF10B981),
+                          onTap: onParkReviewDemo,
                         ),
                       ],
                     ),
