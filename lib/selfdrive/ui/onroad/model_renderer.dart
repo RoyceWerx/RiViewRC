@@ -14,6 +14,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:opview/common/transformations.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
 import 'package:opview/selfdrive/ui/onroad/adaptive_ar.dart';
+import 'package:opview/selfdrive/ui/onroad/ar_path_shader.dart';
 import 'package:opview/selfdrive/ui/onroad/motion_interpolator.dart';
 import 'package:opview/services/stereo_chimes.dart';
 
@@ -187,6 +188,13 @@ class ModelRendererPainter extends CustomPainter {
   /// Video frame size used for BoxFit.cover mapping of normalized YOLO boxes.
   final Size videoFrameSize;
 
+  /// Level 2 safety: when live WebRTC video is stalled > 600 ms, suppress all
+  /// live AR overlays so nothing is ever projected onto a frozen road frame.
+  final bool videoStale;
+
+  /// Enable Impeller GLSL FragmentProgram for the AR path ribbon when loaded.
+  final bool useGpuPathShader;
+
   ModelRendererPainter({
     required this.state,
     required this.carSpaceTransform,
@@ -198,6 +206,8 @@ class ModelRendererPainter extends CustomPainter {
     this.adaptiveAr = AdaptiveArSnapshot.full,
     this.bottomInset = 0,
     this.videoFrameSize = const Size(1920, 1080),
+    this.videoStale = false,
+    this.useGpuPathShader = true,
     super.repaint,
   }) : _version = state.version;
 
@@ -213,6 +223,8 @@ class ModelRendererPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // Level 2 Safety: never project AR overlays onto a frozen/stale video frame.
+    if (videoStale) return;
     if (state.pathX.isEmpty) return;
     if (state.rpyCalib.isEmpty) return;
     if (_isZeroTransform()) return;
@@ -254,11 +266,17 @@ class ModelRendererPainter extends CustomPainter {
     _drawRoadEdges(canvas, roadEdgePolys);
     if (arEnabled) _drawCurbProximityGlow(canvas);
     if (arEnabled) _drawLanePrepCarpet(canvas);
-    _drawPath(canvas, pathPoly);
+    final usedGpuRibbon = _drawPath(canvas, pathPoly, size);
     if (arEnabled) {
-      _drawPathFeather(canvas, pathPoly);
-      _drawSlowdownFloorBar(canvas);
-      if (!arMinimal) _drawFlowingChevrons(canvas);
+      if (!usedGpuRibbon) {
+        _drawPathFeather(canvas, pathPoly);
+        _drawSlowdownFloorBar(canvas);
+        if (!arMinimal) _drawFlowingChevrons(canvas);
+      } else {
+        // GPU shader renders ribbon, flowing chevrons, and slowdown floor bar;
+        // still draw the crisp speed-target label pill if slowdown is active.
+        _drawSlowdownLabelOnly(canvas);
+      }
       _drawArTracks(canvas, size);
       _drawYoloBoxes(canvas, size);
       _drawBlindspotEdgeGlow(canvas, size);
@@ -297,20 +315,116 @@ class ModelRendererPainter extends CustomPainter {
     return c.withValues(alpha: a);
   }
 
-  /// draw path: gradient from bottom to top
-  void _drawPath(Canvas canvas, List<Offset> pathPoly) {
-    if (pathPoly.isEmpty) return;
+  /// Build GPU fragment shader uniforms for the projected AR path ribbon.
+  ArPathShaderUniforms? buildPathShaderUniforms(List<Offset> pathPoly, Size size) {
+    if (pathPoly.length < 3) return null;
+    double topY = double.infinity;
+    double bottomY = double.negativeInfinity;
+    double minBottomX = double.infinity;
+    double maxBottomX = double.negativeInfinity;
+    for (final p in pathPoly) {
+      if (p.dy < topY) topY = p.dy;
+      if (p.dy > bottomY) bottomY = p.dy;
+    }
+    final bottomBand = bottomY - (bottomY - topY) * 0.15;
+    for (final p in pathPoly) {
+      if (p.dy >= bottomBand) {
+        if (p.dx < minBottomX) minBottomX = p.dx;
+        if (p.dx > maxBottomX) maxBottomX = p.dx;
+      }
+    }
+    final centerX = (minBottomX.isFinite && maxBottomX.isFinite)
+        ? (minBottomX + maxBottomX) * 0.5
+        : size.width * 0.5;
+    final halfWidth = (minBottomX.isFinite && maxBottomX.isFinite)
+        ? max(24.0, (maxBottomX - minBottomX) * 0.5)
+        : size.width * 0.25;
 
-    // turn / exit intent: subtle blue tint over the planned path
+    final Color baseColor;
+    if (state.navGuided.showPathHighlight) {
+      baseColor = const Color.fromARGB(130, 47, 160, 255);
+    } else if (state.jetlink.present && state.jetlink.fallbackActive && !state.jetlink.bigActive) {
+      baseColor = const Color.fromARGB(110, 245, 158, 11); // Chronos amber
+    } else if (state.status == UIStatus.engaged) {
+      baseColor = const Color.fromARGB(112, 34, 211, 238); // Springbock teal
+    } else {
+      baseColor = const Color.fromARGB(84, 148, 163, 184); // Slate disengaged
+    }
+
+    final slowSpec = computeSlowdownBarSpec(state);
+    double slowdownY = 0.0;
+    bool slowdownActive = false;
+    double slowdownWarmth = 0.0;
+    if (slowSpec != null) {
+      final idx = _getPathLengthIdx(state.pathX, slowSpec.distanceM);
+      final py = idx < state.pathY.length ? state.pathY[idx] : 0.0;
+      final pz = idx < state.pathZ.length ? state.pathZ[idx] : 0.0;
+      final pt = _mapToScreen(slowSpec.distanceM, py, pz + _pathOffsetZ);
+      if (pt != null) {
+        slowdownY = pt.dy;
+        slowdownActive = true;
+        slowdownWarmth = slowSpec.tightness;
+      }
+    }
+
+    final distM = snapshot?.distanceTravelledM ?? 0.0;
+    final scrollPhase = (distM / 6.0) % 1.0;
+    final alphaScale = clampStealthAlpha(
+      adaptiveAr.pathFillScale,
+      kStealthCapPathFill / max(0.01, baseColor.a),
+      nightStealth: nightStealth,
+    );
+
+    return ArPathShaderUniforms(
+      resolution: size,
+      color: baseColor,
+      scrollPhase: scrollPhase,
+      alphaScale: alphaScale.clamp(0.0, 1.0),
+      nightStealth: nightStealth,
+      slowdownY: slowdownY,
+      slowdownActive: slowdownActive,
+      slowdownWarmth: slowdownWarmth,
+      topY: topY,
+      bottomY: bottomY,
+      centerX: centerX,
+      halfWidth: halfWidth,
+    );
+  }
+
+  /// Draw path ribbon. Uses Impeller GLSL FragmentProgram when loaded, and
+  /// falls back seamlessly to the Canvas gradient painter otherwise.
+  /// Returns true if the GPU shader painted the ribbon/chevrons/floor bar.
+  bool _drawPath(Canvas canvas, List<Offset> pathPoly, Size size) {
+    if (pathPoly.isEmpty) return false;
+
+    if (arEnabled &&
+        useGpuPathShader &&
+        !state.experimentalMode &&
+        ArPathShaderCache.isLoaded) {
+      final uniforms = buildPathShaderUniforms(pathPoly, size);
+      final shader = uniforms != null
+          ? ArPathShaderCache.createShader(uniforms)
+          : null;
+      if (shader != null) {
+        final clipPath = Path()..addPolygon(pathPoly, true);
+        canvas.save();
+        canvas.clipPath(clipPath);
+        canvas.drawRect(contentRect, Paint()..shader = shader);
+        canvas.restore();
+        return true;
+      }
+    }
+
+    // Canvas fallback: turn / exit intent blue tint over the planned path
     if (state.navGuided.showPathHighlight) {
       final scaled = [for (final c in navIntentColors) _scalePathFillColor(c)];
       _drawGradientPolygon(canvas, pathPoly, scaled, [0.0, 0.45, 1.0]);
-      return;
+      return false;
     }
 
     if (state.experimentalMode) {
       _drawExperimentalPath(canvas, pathPoly);
-      return;
+      return false;
     }
 
     final blend = state.throttleBlend.clamp(0.0, 1.0);
@@ -321,6 +435,37 @@ class ModelRendererPainter extends CustomPainter {
         ),
     ];
     _drawGradientPolygon(canvas, pathPoly, colors, [0.0, 0.5, 1.0]);
+    return false;
+  }
+
+  /// Draw only the crisp speed-target label pill next to the GPU-shaded slowdown bar.
+  void _drawSlowdownLabelOnly(Canvas canvas) {
+    final spec = computeSlowdownBarSpec(state);
+    if (spec == null) return;
+    final idx = _getPathLengthIdx(state.pathX, spec.distanceM);
+    final py = idx < state.pathY.length ? state.pathY[idx] : 0.0;
+    final pz = idx < state.pathZ.length ? state.pathZ[idx] : 0.0;
+    final rightPt = _mapToScreen(spec.distanceM, py - 1.05, pz + _pathOffsetZ);
+    if (rightPt == null) return;
+    final label = spec.labelText(isMetric: state.isMetric);
+    final alpha = clampStealthAlpha(
+      spec.coreAlpha(nightStealth: nightStealth),
+      kStealthCapFloorBar,
+      nightStealth: nightStealth,
+    );
+    final tp = TextPainter(
+      text: TextSpan(
+        text: label,
+        style: TextStyle(
+          color: spec.coreColor.withValues(alpha: alpha),
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.4,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, Offset(rightPt.dx + 8, rightPt.dy - tp.height / 2));
   }
 
   /// experimental mode: HSL acceleration gradient
@@ -1630,6 +1775,7 @@ class CameraArModelLayer extends StatefulWidget {
   final StereoChimeEngine? stereoChimeEngine;
   final ValueNotifier<double>? chromeOpacityNotifier;
   final double bottomInset;
+  final bool videoStale;
 
   const CameraArModelLayer({
     super.key,
@@ -1644,6 +1790,7 @@ class CameraArModelLayer extends StatefulWidget {
     this.stereoChimeEngine,
     this.chromeOpacityNotifier,
     this.bottomInset = 0,
+    this.videoStale = false,
   });
 
   @override
@@ -1705,6 +1852,11 @@ class _CameraArModelLayerState extends State<CameraArModelLayer>
     super.initState();
     _ownAdaptiveAr = AdaptiveArController();
     _ownChimeEngine = StereoChimeEngine();
+    if (!_inWidgetTest) {
+      ArPathShaderCache.preload().then((loaded) {
+        if (loaded && mounted) _frame.value++;
+      });
+    }
     _snapshot = _interp.step(
       widget.state,
       0,
@@ -1795,6 +1947,7 @@ class _CameraArModelLayerState extends State<CameraArModelLayer>
           arMinimal: widget.arMinimal,
           adaptiveAr: _arSnapshot,
           bottomInset: widget.bottomInset,
+          videoStale: widget.videoStale,
           repaint: _frame,
         ),
       ),

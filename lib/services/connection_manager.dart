@@ -1,15 +1,17 @@
 // connection manager — the orchestrator
-// discover → connect → parse → apply to UIState
+// discover -> fast-probe -> connect -> parse -> apply to UIState
 //
-// one class ties it all together:
-//   1. discover comma device via mDNS
-//   2. connect WebRTC (video + data channel)
-//   3. parse incoming telemetry via adapter
-//   4. dispatch to UIState
-//   5. reconnect on failure
+// Zero-Touch < 1.5 s Auto-Reconnect:
+//   1. Persist last-known healthy comma four host under riviewrc_last_host
+//   2. On start / resume / WiFi recovery, probe cached host (800 ms timeout)
+//      in parallel with mDNS discovery
+//   3. Monitor WebRTC PeerConnection & ICE states: on disconnected > 1.5 s or
+//      failed, silently attempt ICE restart / background reconnect with bounded
+//      exponential backoff (0.5 s -> 1.0 s -> 2.0 s -> 4.0 s cap), zero modals.
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/services/discovery.dart';
@@ -20,55 +22,102 @@ import 'package:opview/services/impl/mdns_discovery.dart';
 import 'package:opview/services/impl/webrtc_transport.dart';
 import 'package:opview/services/impl/cereal_adapter.dart';
 import 'package:opview/services/wake_lock_service.dart' as wake_lock;
+import 'package:opview/system/webrtc/webrtcd_api.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-// retry config
-const _retryDelay = Duration(seconds: 2);
+/// SharedPreferences key for cached healthy comma four host.
+const String cachedHostPrefsKey = 'riviewrc_last_host';
+const String _legacyCachedHostKey = 'last_known_host';
 
-// delay before re-discovery after all retries exhausted
-const _rediscoverDelay = Duration(seconds: 15);
+/// Default bounded exponential backoff schedule: 0.5 s -> 1.0 s -> 2.0 s -> 4.0 s cap.
+const List<Duration> kDefaultReconnectBackoff = [
+  Duration(milliseconds: 500),
+  Duration(seconds: 1),
+  Duration(seconds: 2),
+  Duration(seconds: 4),
+];
 
-// SharedPreferences key for cached host
-const _cachedHostKey = 'last_known_host';
+/// Fast health probe timeout for cached comma four IP.
+const Duration kFastProbeTimeout = Duration(milliseconds: 800);
+
+/// Grace period before a transient WebRTC disconnected state triggers ICE restart.
+const Duration kDisconnectedGracePeriod = Duration(milliseconds: 1500);
 
 // camera switching thresholds (augmented_road_view.py:29-30)
 const wideCamMaxSpeed = 10.0;  // m/s — switch to wide below this
 const roadCamMinSpeed = 15.0;  // m/s — switch to road above this
+
+typedef HostProbeFn = Future<bool> Function(String host, Duration timeout);
 
 class ConnectionManager {
   final UIState _uiState;
   final Discovery _discovery;
   final Transport _transport;
   final TelemetryAdapter _adapter;
+  final HostProbeFn _hostProbe;
+  final bool _enableConnectivityListener;
+  final bool _checkSubnet;
+  final Duration _disconnectedGracePeriod;
+  final List<Duration> _backoffSchedule;
+  final Duration _probeTimeout;
 
   dynamic get videoRenderer => _transport.videoRenderer;
+  String? get currentHost => _host;
+  int get retryCount => _retryCount;
 
   ConnectionManager(
     this._uiState, {
     Discovery? discovery,
     Transport? transport,
     TelemetryAdapter? adapter,
+    HostProbeFn? hostProbe,
+    bool enableConnectivityListener = true,
+    bool checkSubnet = true,
+    Duration disconnectedGracePeriod = kDisconnectedGracePeriod,
+    List<Duration> backoffSchedule = kDefaultReconnectBackoff,
+    Duration probeTimeout = kFastProbeTimeout,
   })  : _discovery = discovery ?? MdnsDiscovery(),
         _transport = transport ?? WebRTCTransport(),
-        _adapter = adapter ?? CerealAdapter();
+        _adapter = adapter ?? CerealAdapter(),
+        _hostProbe = hostProbe ?? _defaultHostProbe,
+        _enableConnectivityListener = enableConnectivityListener,
+        _checkSubnet = checkSubnet,
+        _disconnectedGracePeriod = disconnectedGracePeriod,
+        _backoffSchedule = backoffSchedule.isEmpty
+            ? kDefaultReconnectBackoff
+            : backoffSchedule,
+        _probeTimeout = probeTimeout;
+
+  static Future<bool> _defaultHostProbe(String host, Duration timeout) =>
+      probeWebrtcdHost(host, timeout: timeout);
 
   String? _host;
   StreamSubscription? _deviceSub;
   StreamSubscription? _dataSub;
   StreamSubscription? _stateSub;
   Timer? _retryTimer;
+  Timer? _disconnectGraceTimer;
   final _connectivity = Connectivity();
   StreamSubscription? _connectivitySub;
   bool _hadWifi = false;
   bool _connecting = false;
   bool _paused = false;
-  bool _discovering = false;   // guard against duplicate _startDiscovery() (start() + connectivity race)
-  bool _reconnecting = false;  // guard against re-entrant _scheduleReconnect
-  int _connectEpoch = 0;       // invalidate stale in-flight connects
+  bool _discovering = false;
+  bool _reconnecting = false;
+  bool _iceRestartAttempted = false;
+  int _connectEpoch = 0;
   int _retryCount = 0;
-  static const _maxRetries = 3;
   String _streamType = 'road';
+
+  /// Compute the bounded exponential backoff delay for retry attempt [attempt] (1-based).
+  Duration backoffDelayForAttempt(int attempt) {
+    final idx = max(0, min(attempt - 1, _backoffSchedule.length - 1));
+    return _backoffSchedule[idx];
+  }
+
+  /// Query decoded video frame count from the active WebRTC transport.
+  Future<int?> getDecodedVideoFrames() => _transport.getDecodedVideoFrames();
 
   /// update status line shown on the connecting overlay
   void _setStatus(String msg) {
@@ -81,41 +130,53 @@ class ConnectionManager {
     if (!_uiState.isConnected) _uiState.notifyNow();
   }
 
-  /// start discovery + auto-connect + network monitoring
-  /// tries cached host first for fast reconnect, mDNS in parallel as fallback
-  void start() async {
-    _listenConnectivity();
+  /// start discovery + zero-touch < 1.5 s fast-probe + network monitoring
+  Future<void> start() async {
+    if (_enableConnectivityListener) _listenConnectivity();
+    final epoch = _connectEpoch;
 
     var cachedHost = await _loadCachedHost();
+    if (_paused || epoch != _connectEpoch) return;
+
     if (cachedHost != null && !isCacheableConnectHost(cachedHost)) {
       _setStatus('ignoring cached IPv6 link-local host $cachedHost');
       await _clearCachedHost();
       cachedHost = null;
     }
-    if (cachedHost != null && await _isOnSameSubnet(cachedHost)) {
-      _setStatus('trying cached host $cachedHost');
-      _host = cachedHost;
-      _startDiscovery(); // mDNS in parallel as fallback
-      _connect();
+
+    // Always start mDNS discovery in parallel so IP changes recover immediately.
+    _startDiscovery();
+
+    if (cachedHost != null && (!_checkSubnet || await _isOnSameSubnet(cachedHost))) {
+      if (_paused || epoch != _connectEpoch) return;
+      _setStatus('fast-probing cached host $cachedHost');
+      final alive = await _hostProbe(cachedHost, _probeTimeout);
+      if (_paused || epoch != _connectEpoch || _uiState.isConnected) return;
+      if (alive) {
+        _setStatus('cached host $cachedHost reachable, connecting');
+        _host = cachedHost;
+        unawaited(_connect());
+      } else {
+        _setStatus('cached host $cachedHost unreachable, waiting on mDNS…');
+      }
     } else {
       if (cachedHost != null) {
         _setStatus('cached host $cachedHost on different subnet, skipping');
       }
       _setStatus('searching for comma device…');
-      _startDiscovery();
     }
   }
 
-  /// monitor WiFi state — restart discovery when WiFi connects
+  /// monitor WiFi state — immediately re-probe cached host & restart discovery on recovery
   void _listenConnectivity() {
     _connectivitySub?.cancel();
     _connectivitySub = _connectivity.onConnectivityChanged.listen((result) {
       final hasWifi = result.contains(ConnectivityResult.wifi);
       if (hasWifi && !_hadWifi) {
-        _setStatus('WiFi connected, searching…');
+        _setStatus('WiFi connected, fast-reconnecting…');
         _hadWifi = true;
-        if (_host == null && !_paused) {
-          _startDiscovery();
+        if (!_uiState.isConnected && !_paused) {
+          reconnect();
         }
       } else if (!hasWifi && _hadWifi) {
         _hadWifi = false;
@@ -124,7 +185,7 @@ class ConnectionManager {
   }
 
   Future<void> _startDiscovery() async {
-    if (_discovering) return; // already searching — avoid duplicate mDNS sessions
+    if (_discovering) return;
     _discovering = true;
     _deviceSub?.cancel();
     _deviceSub = _discovery.devices.listen(_onDeviceFound);
@@ -137,9 +198,9 @@ class ConnectionManager {
     _discovery.stop();
   }
 
-  /// first device found → connect (or update host if cached attempt is still in-flight)
+  /// first device found -> connect
   void _onDeviceFound(DiscoveredDevice device) {
-    if (_uiState.isConnected) return; // already connected via cached host
+    if (_uiState.isConnected) return;
     if (!isCacheableConnectHost(device.host)) {
       _setStatus('ignoring IPv6 link-local discovery ${device.host}');
       return;
@@ -147,7 +208,7 @@ class ConnectionManager {
     _host = device.host;
     _setStatus('found ${device.displayName} at ${device.host}');
     _stopDiscovery();
-    if (!_connecting) _connect();
+    if (!_connecting) unawaited(_connect());
   }
 
   Future<void> _connect() async {
@@ -156,7 +217,7 @@ class ConnectionManager {
     _reconnecting = false;
     final epoch = ++_connectEpoch;
 
-    // cancel stale listeners before attempting new connection
+    _disconnectGraceTimer?.cancel();
     _stateSub?.cancel();
     _stateSub = null;
 
@@ -164,23 +225,24 @@ class ConnectionManager {
       _setStatus('ignoring IPv6 link-local host $_host, re-discovering');
       _connecting = false;
       _host = null;
-      _startDiscovery();
+      unawaited(_startDiscovery());
       return;
     }
 
     try {
       _setStatus('connecting to $_host (camera: $_streamType)');
       await _transport.connect(_host!, camera: _streamType);
-      if (epoch != _connectEpoch) return; // superseded by newer connect
+      if (epoch != _connectEpoch) return;
       _retryCount = 0;
+      _iceRestartAttempted = false;
       _listenData();
       _listenState();
       _setConnected(true);
-      _stopDiscovery(); // connected — stop any parallel mDNS
+      _stopDiscovery();
       _saveCachedHost(_host!);
       _setStatus('connected');
     } catch (e) {
-      if (epoch != _connectEpoch) return; // superseded, don't reconnect
+      if (epoch != _connectEpoch) return;
       _setStatus('connection failed: $e');
       _scheduleReconnect();
     } finally {
@@ -188,7 +250,7 @@ class ConnectionManager {
     }
   }
 
-  /// listen to data channel → adapter → UIState
+  /// listen to data channel -> adapter -> UIState
   void _listenData() {
     _dataSub?.cancel();
     _dataSub = _transport.dataStream.listen((chunk) {
@@ -198,7 +260,6 @@ class ConnectionManager {
   }
 
   /// switch camera based on experimental mode + speed hysteresis
-  /// (augmented_road_view.py:122-136)
   void _switchStreamIfNeeded() {
     String target;
     if (_uiState.experimentalMode) {
@@ -208,7 +269,6 @@ class ConnectionManager {
       } else if (vEgo > roadCamMinSpeed) {
         target = 'road';
       } else {
-        // hysteresis zone — keep current
         return;
       }
     } else {
@@ -217,22 +277,65 @@ class ConnectionManager {
     if (target == _streamType) return;
     _streamType = target;
     _uiState.streamType = target;
-    _setStatus('camera switch → $_streamType');
-    // immediate reconnect — no retry counting
+    _setStatus('camera switch -> $_streamType');
     _teardown();
     _retryCount = 0;
-    _connect();
+    unawaited(_connect());
   }
 
-  /// listen for connection state → reconnect on failure
+  /// listen for connection/ICE state -> silent background ICE restart or reconnect
   void _listenState() {
     _stateSub?.cancel();
     _stateSub = _transport.stateStream.listen((state) {
+      if (state == TransportState.connected) {
+        _disconnectGraceTimer?.cancel();
+        _disconnectGraceTimer = null;
+        _iceRestartAttempted = false;
+        _retryCount = 0;
+        _setConnected(true);
+        return;
+      }
+
+      if (state == TransportState.disconnected) {
+        // Wait 1.5 s grace period; if still disconnected, attempt silent ICE restart.
+        if (_disconnectGraceTimer != null) return;
+        _setStatus('ICE disconnected, monitoring…');
+        _disconnectGraceTimer = Timer(_disconnectedGracePeriod, () {
+          _disconnectGraceTimer = null;
+          if (_paused) return;
+          unawaited(_handleSustainedDisconnect());
+        });
+        return;
+      }
+
       if (state == TransportState.failed) {
+        _disconnectGraceTimer?.cancel();
+        _disconnectGraceTimer = null;
         _setStatus('connection lost');
         _scheduleReconnect();
       }
     });
+  }
+
+  Future<void> _handleSustainedDisconnect() async {
+    if (_paused || _reconnecting) return;
+    if (!_iceRestartAttempted) {
+      _iceRestartAttempted = true;
+      _setStatus('attempting silent ICE restart…');
+      final restarted = await _transport.restartIce();
+      if (restarted && !_paused) {
+        // Give ICE restart one grace window before falling back to full reconnect.
+        _disconnectGraceTimer = Timer(_disconnectedGracePeriod, () {
+          _disconnectGraceTimer = null;
+          if (!_paused && !_reconnecting) {
+            _setStatus('ICE restart timed out, reconnecting');
+            _scheduleReconnect();
+          }
+        });
+        return;
+      }
+    }
+    _scheduleReconnect();
   }
 
   /// update connection state + toggle screen wake lock
@@ -245,50 +348,53 @@ class ConnectionManager {
 
   /// cancel all timers and subscriptions (but keep _host and _deviceSub)
   void _teardown() {
-    _connectEpoch++;  // invalidate any in-flight _transport.connect()
+    _connectEpoch++;
     _retryTimer?.cancel();
+    _retryTimer = null;
+    _disconnectGraceTimer?.cancel();
+    _disconnectGraceTimer = null;
     _dataSub?.cancel();
     _stateSub?.cancel();
     _stateSub = null;
     _adapter.reset();
     _connecting = false;
     _reconnecting = false;
-    _transport.close();  // close current connection immediately
+    _transport.close();
   }
 
-  /// exponential backoff reconnect, fall back to re-discovery after max retries
+  /// Bounded exponential backoff reconnect (0.5 s -> 1.0 s -> 2.0 s -> 4.0 s cap),
+  /// running mDNS in parallel so IP changes recover silently without modals.
   void _scheduleReconnect() {
-    // prevent re-entrant calls (state listener + catch block firing together)
     if (_reconnecting || _paused) return;
     _reconnecting = true;
 
     _retryTimer?.cancel();
+    _disconnectGraceTimer?.cancel();
+    _disconnectGraceTimer = null;
     _dataSub?.cancel();
     _stateSub?.cancel();
     _stateSub = null;
     _adapter.reset();
-    _transport.close();  // free server-side session
+    _transport.close();
     _setConnected(false);
 
     _retryCount++;
+    final delay = backoffDelayForAttempt(_retryCount);
 
-    if (_retryCount > _maxRetries) {
-      // give up on this host, wait then re-discover
-      _setStatus('$_maxRetries retries failed, re-discovering in ${_rediscoverDelay.inSeconds}s');
-      _host = null;
-      _retryCount = 0;
-      _retryTimer = Timer(_rediscoverDelay, () {
-        if (_paused) return;
-        _reconnecting = false;
-        _startDiscovery();
-      });
-      return;
+    // After 2 failed attempts on the current host, run mDNS in parallel too.
+    if (_retryCount >= 2) {
+      unawaited(_startDiscovery());
     }
 
-    _setStatus('retry $_retryCount/$_maxRetries in ${_retryDelay.inSeconds}s');
-    _retryTimer = Timer(_retryDelay, () {
+    _setStatus('silent retry #$_retryCount in ${delay.inMilliseconds}ms');
+    _retryTimer = Timer(delay, () {
       _reconnecting = false;
-      _connect();
+      if (_paused) return;
+      if (_host != null) {
+        unawaited(_connect());
+      } else {
+        unawaited(_startDiscovery());
+      }
     });
   }
 
@@ -300,49 +406,49 @@ class ConnectionManager {
     _teardown();
   }
 
-  /// tear down current connection and re-discover
-  /// tries cached host first, mDNS in parallel (handles IP changes)
+  /// tear down current connection and immediately fast-probe cached host + mDNS
   void reconnect() {
     _paused = false;
     _setStatus('reconnecting…');
     _teardown();
     _retryCount = 0;
+    _iceRestartAttempted = false;
     _host = null;
-    start();
+    unawaited(start());
   }
 
   Future<String?> _loadCachedHost() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_cachedHostKey);
+    return prefs.getString(cachedHostPrefsKey) ??
+        prefs.getString(_legacyCachedHostKey);
   }
 
   void _saveCachedHost(String host) async {
-    if (!isCacheableConnectHost(host)) return; // never remember fe80::…%wlan0
+    if (!isCacheableConnectHost(host)) return;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_cachedHostKey, host);
+    await prefs.setString(cachedHostPrefsKey, host);
   }
 
   Future<void> _clearCachedHost() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_cachedHostKey);
+    await prefs.remove(cachedHostPrefsKey);
+    await prefs.remove(_legacyCachedHostKey);
   }
 
   /// check if a host IP is on the same /24 subnet as any local interface
-  /// catches network switches (e.g. home wifi → hotspot, even within 192.168.x.x)
   Future<bool> _isOnSameSubnet(String host) async {
     try {
       final hostAddr = InternetAddress.tryParse(host);
-      if (hostAddr == null) return true; // hostname, not IP — let it try
+      if (hostAddr == null) return true;
 
       final hostBytes = hostAddr.rawAddress;
-      if (hostBytes.length != 4) return true; // IPv6 — skip check
+      if (hostBytes.length != 4) return true;
 
       final interfaces = await NetworkInterface.list();
       for (final iface in interfaces) {
         for (final addr in iface.addresses) {
           if (addr.type != InternetAddressType.IPv4) continue;
           final localBytes = addr.rawAddress;
-          // /24 match: same first three octets
           if (localBytes[0] == hostBytes[0] &&
               localBytes[1] == hostBytes[1] &&
               localBytes[2] == hostBytes[2]) {
@@ -353,12 +459,13 @@ class ConnectionManager {
       return false;
     } catch (e) {
       debugPrint('[opview] subnet check failed: $e');
-      return true; // fail open — let it try
+      return true;
     }
   }
 
   Future<void> dispose() async {
     _retryTimer?.cancel();
+    _disconnectGraceTimer?.cancel();
     _connectivitySub?.cancel();
     _teardown();
     _deviceSub?.cancel();

@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
 import 'package:opview/selfdrive/ui/onroad/flagged_moments.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/services/auto_stealth.dart';
 import 'package:opview/services/stereo_chimes.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -63,6 +64,8 @@ class HudUxController extends ChangeNotifier {
   bool _speedLimitAssistPlus5 = true;
   ChimeMode _chimeMode = ChimeMode.stereo;
   bool _adaptiveArEnabled = true;
+  bool _autoStealthEnabled = true;
+  final AutoStealthEvaluator _autoStealth = AutoStealthEvaluator();
   bool _demoParkOverride = false;
 
   // Silent auto-flagging state (12 s cooldown per event kind).
@@ -104,6 +107,8 @@ class HudUxController extends ChangeNotifier {
   ChimeMode get chimeMode => _chimeMode;
   bool get chimesEnabled => _chimeMode != ChimeMode.muted;
   bool get adaptiveArEnabled => _adaptiveArEnabled;
+  bool get autoStealthEnabled => _autoStealthEnabled;
+  bool get manualStealthOverrideActive => _autoStealth.manualOverrideForDrive;
   bool get demoParkOverride => _demoParkOverride;
 
   void setDemoParkOverride(bool enabled) {
@@ -248,12 +253,55 @@ class HudUxController extends ChangeNotifier {
 
   void toggleNightStealth() {
     _nightStealthEnabled = !_nightStealthEnabled;
+    // Manual tap on top-right Stealth pill overrides Auto Stealth for the current drive.
+    _autoStealth.setManualOverride();
     if (_nightStealthEnabled) {
       // Strip extra chrome when entering Night Stealth
       _quickDockOpen = false;
       _curbMarginEnabled = false;
     }
     notifyListeners();
+  }
+
+  void toggleAutoStealth() {
+    _autoStealthEnabled = !_autoStealthEnabled;
+    if (_autoStealthEnabled) {
+      // Re-enabling Auto Stealth clears any prior manual drive override.
+      _autoStealth.clearManualOverride();
+    }
+    notifyListeners();
+    _saveBool('riviewrc_auto_stealth', _autoStealthEnabled);
+  }
+
+  void setAutoStealth(bool enabled) {
+    if (_autoStealthEnabled == enabled) return;
+    _autoStealthEnabled = enabled;
+    if (enabled) _autoStealth.clearManualOverride();
+    notifyListeners();
+    _saveBool('riviewrc_auto_stealth', _autoStealthEnabled);
+  }
+
+  /// Evaluate Auto Dusk/Dawn (or Android ambient light lux) Night Stealth.
+  /// Respects manual override from tapping the top-right Stealth pill.
+  bool evaluateAutoStealth({
+    DateTime? now,
+    double? lat,
+    double? lon,
+    double? ambientLux,
+  }) {
+    final target = _autoStealth.evaluate(
+      autoEnabled: _autoStealthEnabled,
+      currentStealth: _nightStealthEnabled,
+      now: now ?? DateTime.now(),
+      lat: lat,
+      lon: lon,
+      ambientLux: ambientLux,
+    );
+    if (target != null && target != _nightStealthEnabled) {
+      setNightStealth(target);
+      return true;
+    }
+    return false;
   }
 
   void setNightStealth(bool enabled) {

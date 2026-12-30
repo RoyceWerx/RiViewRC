@@ -47,6 +47,7 @@ const bridgeServicesOut = [
   'gpsLocation',
   'navInstruction',
   'navRoute',
+  'livePose',
 ];
 
 /// exchange SDP with webrtcd, returns answer SDP
@@ -80,4 +81,26 @@ Future<Map<String, dynamic>> postStream(String host, String offerSdp, {String ca
 Uri buildStreamUri(String host, {int port = 5001, String path = '/stream'}) {
   final h = normalizeHost(host);
   return Uri(scheme: 'http', host: h, port: port, path: path);
+}
+
+/// Fast reachability probe against a cached comma four webrtcd endpoint.
+///
+/// Any HTTP response (200/404/405) proves the device is live on this IP right
+/// now, allowing zero-touch reconnect in < 1.5 s without waiting for mDNS.
+Future<bool> probeWebrtcdHost(
+  String host, {
+  Duration timeout = const Duration(milliseconds: 800),
+  http.Client? client,
+}) async {
+  final ownClient = client == null;
+  final httpClient = client ?? http.Client();
+  try {
+    final url = buildStreamUri(host, path: '/');
+    final resp = await httpClient.get(url).timeout(timeout);
+    return resp.statusCode >= 100 && resp.statusCode < 600;
+  } catch (_) {
+    return false;
+  } finally {
+    if (ownClient) httpClient.close();
+  }
 }

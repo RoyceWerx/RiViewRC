@@ -19,6 +19,7 @@ import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
 import 'package:opview/selfdrive/ui/onroad/adaptive_ar.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
+import 'package:opview/selfdrive/ui/onroad/video_watchdog.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 const _dir = '/workspace/RiViewRC/calibration_out/frames';
@@ -317,6 +318,98 @@ void main() {
     );
     File('/workspace/RiViewRC/calibration_out/cal_v3_adaptive_ar.png')
         .writeAsBytesSync(png!.buffer.asUint8List());
+    tester.view.reset();
+  });
+
+  testWidgets('render v4 homography-stabilized AR + stale-video watchdog verification frame',
+      (tester) async {
+    if (Platform.environment['CALIB_V4_RENDER'] != '1') return;
+    final fontLoader = FontLoader('Roboto');
+    final fontData = File('assets/fonts/Roboto.ttf').readAsBytesSync();
+    fontLoader.addFont(Future.value(ByteData.sublistView(fontData)));
+    await fontLoader.load();
+
+    final j = json.decode(File('$_dir/seg7_f1010.json').readAsStringSync())
+        as Map<String, dynamic>;
+    final bytes = File('$_dir/seg7_f1010.png').readAsBytesSync();
+    final codec = await tester.runAsync(() => ui.instantiateImageCodec(bytes));
+    final frame = (await tester.runAsync(() => codec!.getNextFrame()))!.image;
+
+    // Render 2-up verification image:
+    // Top: livePose homography-stabilized AR on Dec 29 real R1S footage
+    // Bottom: Stale-Video AR Watchdog active (> 600 ms stall) suppressing AR + Reconnecting… pill
+    tester.view.physicalSize = const Size(1344, 1520);
+    tester.view.devicePixelRatio = 1.0;
+
+    final stateLive = _stateFrom(j);
+    // Feed baseline + regen nose-dive livePose so homography stabilization is active
+    stateLive.applyLivePose({
+      'orientationNED': {'value': [0.004, 0.012, 0.0]},
+      'angularVelocityDevice': {'value': [0.0, 0.02, 0.0]},
+      'logMonoTime': 1000000000,
+    });
+    stateLive.applyModelV2(Map<String, dynamic>.from(j['modelV2'] as Map));
+    stateLive.applyLivePose({
+      'orientationNED': {'value': [0.006, 0.024, 0.0]},
+      'angularVelocityDevice': {'value': [0.0, 0.04, 0.0]},
+      'logMonoTime': 1050000000,
+    });
+
+    final stateStale = _stateFrom(j);
+    final uxLive = HudUxController(persistPreferences: false);
+    final uxStale = HudUxController(persistPreferences: false);
+    var clock = DateTime.utc(2026, 12, 30, 18, 0, 0);
+    final wdStale = VideoStaleWatchdog(clock: () => clock);
+    wdStale.reportDecodedFrameCount(120, now: clock);
+    clock = clock.add(const Duration(milliseconds: 750));
+    wdStale.reportDecodedFrameCount(120, now: clock);
+
+    final key = GlobalKey();
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(fontFamily: 'Roboto'),
+      home: RepaintBoundary(
+        key: key,
+        child: Column(
+          children: [
+            SizedBox(
+              width: 1344,
+              height: 760,
+              child: AugmentedRoadView(
+                uiState: stateLive,
+                uxController: uxLive,
+                uxSource: 'live',
+                background: RawImage(image: frame, fit: BoxFit.cover),
+              ),
+            ),
+            SizedBox(
+              width: 1344,
+              height: 760,
+              child: AugmentedRoadView(
+                uiState: stateStale,
+                uxController: uxStale,
+                uxSource: 'live',
+                videoWatchdog: wdStale,
+                background: RawImage(image: frame, fit: BoxFit.cover),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final boundary =
+        key.currentContext!.findRenderObject() as RenderRepaintBoundary;
+    final img = await tester.runAsync(() => boundary.toImage(pixelRatio: 1.0));
+    final png = await tester.runAsync(
+        () => img!.toByteData(format: ui.ImageByteFormat.png));
+    File('/workspace/RiViewRC/calibration_out/cal_v4_homography_watchdog.png')
+        .writeAsBytesSync(png!.buffer.asUint8List());
+
+    uxLive.dispose();
+    uxStale.dispose();
+    wdStale.dispose();
+    await tester.pumpWidget(const SizedBox());
     tester.view.reset();
   });
 }

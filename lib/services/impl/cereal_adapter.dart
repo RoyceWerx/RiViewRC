@@ -131,6 +131,13 @@ class CerealAdapter implements TelemetryAdapter {
       case 'narrowRoadCameraState':
         state.applyRoadCameraState(data);
         return false;
+      case 'livePose':
+        state.applyLivePose(data);
+        return false;
+      case 'gpsLocationExternal':
+      case 'gpsLocation':
+        state.applyGpsLocation(data);
+        return false;
       default:
         return false;
     }

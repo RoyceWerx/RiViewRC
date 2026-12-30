@@ -60,9 +60,20 @@ class WebRTCClient {
       }
     };
 
-    // connection state changes — ignore if superseded
+    // connection & ICE state changes — ignore if superseded
     _pc!.onConnectionState = (state) {
       if (gen == _connectGen) _stateController.add(state);
+    };
+    _pc!.onIceConnectionState = (iceState) {
+      if (gen != _connectGen) return;
+      if (iceState == RTCIceConnectionState.RTCIceConnectionStateFailed) {
+        _stateController.add(RTCPeerConnectionState.RTCPeerConnectionStateFailed);
+      } else if (iceState == RTCIceConnectionState.RTCIceConnectionStateDisconnected) {
+        _stateController.add(RTCPeerConnectionState.RTCPeerConnectionStateDisconnected);
+      } else if (iceState == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+          iceState == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+        _stateController.add(RTCPeerConnectionState.RTCPeerConnectionStateConnected);
+      }
     };
 
     // add recvonly video transceiver
@@ -84,6 +95,37 @@ class WebRTCClient {
     await _pc!.setRemoteDescription(
       RTCSessionDescription(answer['sdp'] as String, answer['type'] as String),
     );
+  }
+
+  /// Trigger a silent WebRTC ICE restart on the active PeerConnection.
+  Future<bool> restartIce() async {
+    final pc = _pc;
+    if (pc == null) return false;
+    try {
+      await pc.restartIce();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Query inbound-rtp video framesDecoded from WebRTC stats for the stale-video watchdog.
+  Future<int?> getDecodedVideoFrames() async {
+    final pc = _pc;
+    if (pc == null) return null;
+    try {
+      final reports = await pc.getStats();
+      for (final report in reports) {
+        if (report.type == 'inbound-rtp') {
+          final values = report.values;
+          final kind = values['kind'] ?? values['mediaType'];
+          if (kind == 'video' && values['framesDecoded'] is num) {
+            return (values['framesDecoded'] as num).toInt();
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 
   /// close current connection without disposing renderer

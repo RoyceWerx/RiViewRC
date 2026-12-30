@@ -6,6 +6,7 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
+import 'package:opview/selfdrive/ui/onroad/ar_homography.dart';
 
 // -- constants --
 
@@ -27,6 +28,28 @@ class UIState extends ChangeNotifier {
   bool started = false;
 
   // carState
+  // livePose (orientationNED & angularVelocityDevice for AR homography)
+  double livePoseRollRad = 0.0;
+  double livePosePitchRad = 0.0;
+  double livePoseYawRad = 0.0;
+  List<double> livePoseAngularVelDevice = [0.0, 0.0, 0.0];
+  int livePoseLogMonoTimeNs = 0;
+  bool hasLivePose = false;
+  double _livePoseRefPitchRad = 0.0;
+  double _livePoseRefRollRad = 0.0;
+  double _livePoseRefYawRad = 0.0;
+  bool _livePoseRefInitialized = false;
+
+  // 250 ms timestamp-locked ring buffer for video-to-telemetry AR homography
+  final ArTelemetryRingBuffer arTelemetryRing = ArTelemetryRingBuffer();
+  double lastModelTimestampMs = 0.0;
+  int _syntheticModelClockMs = 0;
+
+  // gpsLocationExternal / gpsLocation (for Auto Dusk/Dawn Night Stealth)
+  double? gpsLatitude;
+  double? gpsLongitude;
+  bool hasGpsFix = false;
+
   double vEgo = 0.0;
   double vEgoCluster = 0.0;
   double vCruiseCluster = 0.0;
@@ -343,7 +366,148 @@ class UIState extends ChangeNotifier {
     final target = allowThrottle ? 1.0 : 0.0;
     throttleBlend = throttleBlend + k * (target - throttleBlend);
 
+    // Record timestamped snapshot in 250 ms AR homography ring buffer
+    final rawMono = data['logMonoTime'] ?? data['timestampEof'];
+    double tsMs;
+    if (rawMono is num && rawMono > 0) {
+      // Cereal logMonoTime / timestampEof are nanoseconds; convert to ms.
+      tsMs = rawMono > 1e12 ? rawMono.toDouble() / 1e6 : rawMono.toDouble();
+    } else {
+      _syntheticModelClockMs += 50; // ~20 Hz nominal modelV2 cadence
+      tsMs = _syntheticModelClockMs.toDouble();
+    }
+    lastModelTimestampMs = tsMs;
+    arTelemetryRing.push(ArTelemetrySnapshot(
+      timestampMs: tsMs,
+      pitchRad: livePosePitchRad,
+      rollRad: livePoseRollRad,
+      yawRad: livePoseYawRad,
+      hasPose: hasLivePose,
+      pathX: List<double>.of(pathX),
+      pathY: List<double>.of(pathY),
+      pathZ: List<double>.of(pathZ),
+      laneLineX: [for (final l in laneLineX) List<double>.of(l)],
+      laneLineY: [for (final l in laneLineY) List<double>.of(l)],
+      laneLineZ: [for (final l in laneLineZ) List<double>.of(l)],
+      roadEdgeX: [for (final e in roadEdgeX) List<double>.of(e)],
+      roadEdgeY: [for (final e in roadEdgeY) List<double>.of(e)],
+      roadEdgeZ: [for (final e in roadEdgeZ) List<double>.of(e)],
+    ));
+
     _notify();  // data-driven: render on modelV2 arrival
+  }
+
+  /// Parse openpilot livePose (orientationNED, angularVelocityDevice, logMonoTime).
+  void applyLivePose(Map<String, dynamic> data) {
+    List<dynamic>? oriList;
+    final ori = data['orientationNED'];
+    if (ori is Map && ori['value'] is List) {
+      oriList = ori['value'] as List;
+    } else if (ori is List) {
+      oriList = ori;
+    }
+    if (oriList != null && oriList.length >= 3) {
+      final r = (oriList[0] as num?)?.toDouble();
+      final p = (oriList[1] as num?)?.toDouble();
+      final y = (oriList[2] as num?)?.toDouble();
+      if (r != null && p != null && y != null && r.isFinite && p.isFinite && y.isFinite) {
+        livePoseRollRad = r;
+        livePosePitchRad = p;
+        livePoseYawRad = y;
+        hasLivePose = true;
+        if (!_livePoseRefInitialized) {
+          _livePoseRefRollRad = r;
+          _livePoseRefPitchRad = p;
+          _livePoseRefYawRad = y;
+          _livePoseRefInitialized = true;
+        } else {
+          // Slow road-grade baseline EMA (tau ~2.5 s at 20 Hz -> alpha 0.02)
+          // so sustained hills settle while rapid bumps/regen pitch are compensated.
+          const alpha = 0.02;
+          _livePoseRefRollRad += alpha * (r - _livePoseRefRollRad);
+          _livePoseRefPitchRad += alpha * (p - _livePoseRefPitchRad);
+          _livePoseRefYawRad += alpha * (y - _livePoseRefYawRad);
+        }
+      }
+    }
+
+    final ang = data['angularVelocityDevice'];
+    List<dynamic>? angList;
+    if (ang is Map && ang['value'] is List) {
+      angList = ang['value'] as List;
+    } else if (ang is List) {
+      angList = ang;
+    }
+    if (angList != null && angList.length >= 3) {
+      for (int i = 0; i < 3; i++) {
+        final v = (angList[i] as num?)?.toDouble();
+        if (v != null && v.isFinite) livePoseAngularVelDevice[i] = v;
+      }
+    }
+
+    if (data['logMonoTime'] is num) {
+      livePoseLogMonoTimeNs = (data['logMonoTime'] as num).toInt();
+    }
+  }
+
+  /// Parse gpsLocationExternal / gpsLocation for local sunset/sunrise Auto Stealth.
+  void applyGpsLocation(Map<String, dynamic> data) {
+    final lat = (data['latitude'] as num?)?.toDouble();
+    final lon = (data['longitude'] as num?)?.toDouble();
+    final fix = data['hasFix'] as bool? ?? true;
+    if (lat != null && lon != null && lat.isFinite && lon.isFinite && (lat != 0.0 || lon != 0.0)) {
+      gpsLatitude = lat;
+      gpsLongitude = lon;
+      hasGpsFix = fix;
+    }
+  }
+
+  /// Compute timestamp-locked rotational homography-stabilized projection matrix.
+  ///
+  /// Degrades cleanly to [baseTransform] (H = I) whenever livePose is absent.
+  List<List<double>> computeStabilizedTransform(
+    List<List<double>> baseTransform, {
+    required double focalScaled,
+    required double screenW,
+    required double screenH,
+    double? videoPresentationMs,
+  }) {
+    if (!hasLivePose) return baseTransform;
+
+    final targetTs = videoPresentationMs ??
+        (lastModelTimestampMs > kDefaultWebRtcDecodeDelayMs
+            ? lastModelTimestampMs - kDefaultWebRtcDecodeDelayMs
+            : lastModelTimestampMs);
+    final snap = arTelemetryRing.lookup(targetTs);
+    final double dPitch;
+    final double dRoll;
+    final double dYaw;
+    if (snap != null && snap.hasPose) {
+      // Compensate pitch/roll delta between live pose and timestamp-locked frame pose,
+      // blended with rapid bump/regen pitch relative to road-grade baseline.
+      dPitch = (livePosePitchRad - snap.pitchRad) +
+          (snap.pitchRad - _livePoseRefPitchRad) * 0.5;
+      dRoll = (livePoseRollRad - snap.rollRad) +
+          (snap.rollRad - _livePoseRefRollRad) * 0.5;
+      dYaw = (livePoseYawRad - snap.yawRad);
+    } else {
+      dPitch = livePosePitchRad - _livePoseRefPitchRad;
+      dRoll = livePoseRollRad - _livePoseRefRollRad;
+      dYaw = 0.0;
+    }
+
+    final k = buildScreenIntrinsicMatrix(
+      focalScaled: focalScaled,
+      cx: screenW / 2.0,
+      cy: screenH / 2.0,
+    );
+    final h = computeRotationalHomography(
+      intrinsicK: k,
+      deltaPitchRad: dPitch,
+      deltaRollRad: dRoll,
+      deltaYawRad: dYaw,
+    );
+    return applyHomographyToTransform(baseTransform, h);
   }
 
   void applyLiveCalibration(Map<String, dynamic> data) {
