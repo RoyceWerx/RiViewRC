@@ -247,8 +247,11 @@ void main() {
       await tester.pump();
       expect(find.text('Off'), findsOneWidget);
 
-      // Chimes toggle
-      expect(find.text('On'), findsOneWidget);
+      // Chimes 3-state cycle: Stereo -> Safety Only -> Muted
+      expect(find.text('Stereo'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('dock-chimes')));
+      await tester.pump();
+      expect(find.text('Safety Only'), findsOneWidget);
       await tester.tap(find.byKey(const Key('dock-chimes')));
       await tester.pump();
       expect(find.text('Muted'), findsOneWidget);

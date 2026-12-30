@@ -14,8 +14,10 @@ import 'dart:io';
 
 import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
 import 'package:opview/selfdrive/ui/onroad/flagged_moments.dart';
+import 'package:opview/selfdrive/ui/onroad/adaptive_ar.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/services/stereo_chimes.dart';
 
 enum DemoScenario {
   highwayCruise,
@@ -51,6 +53,8 @@ class _DemoModeScreenState extends State<DemoModeScreen>
     with SingleTickerProviderStateMixin {
   late final UIState _state;
   late final HudUxController _uxController;
+  late final AdaptiveArController _adaptiveAr;
+  late final StereoChimeEngine _chimeEngine;
   late final AnimationController _clock;
   DemoScenario _scenario = DemoScenario.highwayCruise;
   bool _barOpen = true;
@@ -63,6 +67,8 @@ class _DemoModeScreenState extends State<DemoModeScreen>
   int _blockReasonIdx = 0; // cycles non-exit hold reasons
   int _yoloFusionMode = 0; // 0 Off, 1 YOLO Fusion live, 2 YOLO Paused thermal
   bool _parkReviewDemo = false;
+  bool _calmHighwayDemo = false;
+  bool _steerLagDemo = false;
   double _scenarioT = 0;
   int _latencyTick = 0;
   Duration _lastElapsed = Duration.zero;
@@ -71,6 +77,8 @@ class _DemoModeScreenState extends State<DemoModeScreen>
   void initState() {
     super.initState();
     _state = UIState();
+    _adaptiveAr = AdaptiveArController();
+    _chimeEngine = StereoChimeEngine();
     _uxController = HudUxController(
       storageDir: widget.storageDir,
       persistPreferences: widget.storageDir == null,
@@ -117,8 +125,47 @@ class _DemoModeScreenState extends State<DemoModeScreen>
       _scenario = scenario;
       _scenarioT = 0;
       _blinkerFlicked = false;
+      if (scenario != DemoScenario.highwayCruise) _calmHighwayDemo = false;
+      if (scenario != DemoScenario.roundabout) _steerLagDemo = false;
     });
     _applyScenario();
+  }
+
+  void _toggleCalmHighwayDemo() {
+    setState(() {
+      _calmHighwayDemo = !_calmHighwayDemo;
+      if (_calmHighwayDemo) {
+        _scenario = DemoScenario.highwayCruise;
+        _steerLagDemo = false;
+        _exitLanePrep = false;
+        _bsmBlocksExit = false;
+        _blockReasonIdx = 0;
+        _adaptiveAr.forceCalmForDemo();
+      } else {
+        _adaptiveAr.reset();
+      }
+    });
+    _applyScenario();
+  }
+
+  void _toggleSteerLagDemo() {
+    setState(() {
+      _steerLagDemo = !_steerLagDemo;
+      if (_steerLagDemo) {
+        _calmHighwayDemo = false;
+        _scenario = DemoScenario.roundabout;
+      }
+    });
+    _applyScenario();
+  }
+
+  void _previewChime(StereoChimeCue cue, StereoChimeSide side) {
+    _chimeEngine.preview(
+      cue,
+      side,
+      mode: _uxController.chimeMode,
+      nightStealth: _uxController.nightStealthEnabled,
+    );
   }
 
   void _flickBlinker() {
@@ -292,7 +339,18 @@ class _DemoModeScreenState extends State<DemoModeScreen>
           'type': 'suv',
         };
         final passD = 12.0 + ((_scenarioT * 6.5) % 48.0);
-        s.leftBlindspot = passD < 17.5;
+        s.leftBlindspot = _calmHighwayDemo ? false : passD < 17.5;
+        if (_calmHighwayDemo) {
+          speedMph = 65;
+          cruiseMph = 65;
+          s.leadOne = {
+            'status': true,
+            'dRel': 55.0,
+            'yRel': 0.0,
+            'vRel': 0.0,
+            'type': 'suv',
+          };
+        }
         s.trafficVehicles = [
           {
             'trackId': 201, // passing car, left lane
@@ -505,6 +563,11 @@ class _DemoModeScreenState extends State<DemoModeScreen>
     };
     final wave = sin(_scenarioT * 1.3) * 1.2;
     s.steeringAngleDeg = (curve * 28.0 + exitShift * 2.1 + wave) * personalityGain;
+    s.latActive = true;
+    s.latActiveSeen = true;
+    s.desiredSteerDeg =
+        _steerLagDemo ? s.steeringAngleDeg + 20.0 : s.steeringAngleDeg;
+    s.desiredSteerDegSeen = true;
     s.lateralG = ((curve * 0.24 + exitShift * 0.025) * personalityGain).clamp(-0.6, 0.6);
 
     _applyNavPreview(s);
@@ -669,6 +732,8 @@ class _DemoModeScreenState extends State<DemoModeScreen>
               scenarioLabel: _scenario.label,
               uxBottomInset: _barOpen ? 184 : 56,
               vectorAnimPhase: _clock.value,
+              adaptiveArController: _adaptiveAr,
+              stereoChimeEngine: _chimeEngine,
               background: AnimatedBuilder(
                 animation: _clock,
                 builder: (context, _) => CustomPaint(
@@ -727,6 +792,11 @@ class _DemoModeScreenState extends State<DemoModeScreen>
                 parkReviewDemo: _parkReviewDemo,
                 onYoloFusion: _cycleYoloFusion,
                 onParkReviewDemo: _toggleParkReviewDemo,
+                calmHighwayDemo: _calmHighwayDemo,
+                steerLagDemo: _steerLagDemo,
+                onCalmHighwayDemo: _toggleCalmHighwayDemo,
+                onSteerLagDemo: _toggleSteerLagDemo,
+                onPreviewChime: _previewChime,
                 onSelect: _select,
                 onJetlink: _toggleJetlink,
                 onFlickBlinker: _flickBlinker,
@@ -759,6 +829,11 @@ class _ScenarioBar extends StatelessWidget {
   final bool parkReviewDemo;
   final VoidCallback onYoloFusion;
   final VoidCallback onParkReviewDemo;
+  final bool calmHighwayDemo;
+  final bool steerLagDemo;
+  final VoidCallback onCalmHighwayDemo;
+  final VoidCallback onSteerLagDemo;
+  final void Function(StereoChimeCue cue, StereoChimeSide side) onPreviewChime;
 
   const _ScenarioBar({
     required this.open,
@@ -781,6 +856,11 @@ class _ScenarioBar extends StatelessWidget {
     required this.parkReviewDemo,
     required this.onYoloFusion,
     required this.onParkReviewDemo,
+    required this.calmHighwayDemo,
+    required this.steerLagDemo,
+    required this.onCalmHighwayDemo,
+    required this.onSteerLagDemo,
+    required this.onPreviewChime,
   });
 
   @override
@@ -955,6 +1035,55 @@ class _ScenarioBar extends StatelessWidget {
                           selected: parkReviewDemo,
                           accent: const Color(0xFF10B981),
                           onTap: onParkReviewDemo,
+                        ),
+                        const SizedBox(width: 8),
+                        _Chip(
+                          key: const Key('demo-calm-ar'),
+                          label: calmHighwayDemo ? 'Calm 25% ✓' : 'Calm 25%',
+                          selected: calmHighwayDemo,
+                          accent: const Color(0xFF2DD4BF),
+                          onTap: onCalmHighwayDemo,
+                        ),
+                        const SizedBox(width: 8),
+                        _Chip(
+                          key: const Key('demo-steer-lag'),
+                          label: steerLagDemo ? 'Steer Lag +20° ✓' : 'Steer Lag +20°',
+                          selected: steerLagDemo,
+                          accent: const Color(0xFFF59E0B),
+                          onTap: onSteerLagDemo,
+                        ),
+                        const SizedBox(width: 8),
+                        _Chip(
+                          key: const Key('demo-chime-signal'),
+                          label: '♪ Signal →',
+                          selected: false,
+                          accent: const Color(0xFF80D8A6),
+                          onTap: () => onPreviewChime(
+                            StereoChimeCue.blinkerConfirm,
+                            StereoChimeSide.right,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _Chip(
+                          key: const Key('demo-chime-steer-lag'),
+                          label: '♪ Steer Lag ←',
+                          selected: false,
+                          accent: const Color(0xFFE8A838),
+                          onTap: () => onPreviewChime(
+                            StereoChimeCue.steerLag,
+                            StereoChimeSide.left,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _Chip(
+                          key: const Key('demo-chime-bsm'),
+                          label: '♪ BSM ←',
+                          selected: false,
+                          accent: const Color(0xFFFF3B30),
+                          onTap: () => onPreviewChime(
+                            StereoChimeCue.bsmConflict,
+                            StereoChimeSide.left,
+                          ),
                         ),
                       ],
                     ),

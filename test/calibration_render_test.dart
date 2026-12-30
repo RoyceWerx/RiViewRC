@@ -16,6 +16,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
+import 'package:opview/selfdrive/ui/nav_guided.dart';
+import 'package:opview/selfdrive/ui/onroad/adaptive_ar.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
@@ -188,6 +190,133 @@ void main() {
         .writeAsBytesSync(png!.buffer.asUint8List());
     ux.dispose();
     await tester.pumpWidget(const SizedBox());
+    tester.view.reset();
+  });
+
+  testWidgets('render v3 adaptive AR calm vs sharp bloom comparison frame',
+      (tester) async {
+    if (Platform.environment['CALIB_V3_RENDER'] != '1') return;
+    final fontLoader = FontLoader('Roboto');
+    final fontData = File('assets/fonts/Roboto.ttf').readAsBytesSync();
+    fontLoader.addFont(Future.value(ByteData.sublistView(fontData)));
+    await fontLoader.load();
+
+    final j = json.decode(File('$_dir/seg7_f1010.json').readAsStringSync())
+        as Map<String, dynamic>;
+    final bytes = File('$_dir/seg7_f1010.png').readAsBytesSync();
+    final codec = await tester.runAsync(() => ui.instantiateImageCodec(bytes));
+    final frame = (await tester.runAsync(() => codec!.getNextFrame()))!.image;
+
+    // Render side-by-side 2688x760 split: Left = Calm-Highway 25% Glass,
+    // Right = Sharp-Intersection + BSM Conflict Bloom (100% contrast).
+    tester.view.physicalSize = const Size(1344, 760);
+    tester.view.devicePixelRatio = 1.0;
+
+    Future<ui.Image> renderPanel({required bool calm}) async {
+      final s = _stateFrom(j);
+      s.enabled = true;
+      s.status = UIStatus.engaged;
+      s.vEgo = calm ? 29.06 : 16.5; // 65 mph calm vs 37 mph approaching turn
+      s.vEgoCluster = s.vEgo;
+      s.vCruiseCluster = 29.06;
+      s.vEgoClusterSeen = true;
+      s.jetlink.present = true;
+      s.jetlink.bigActive = true;
+      s.jetlink.frameTimeMs = 20.4;
+      s.jetlink.p95Ms = 22.1;
+      s.jetlink.modelName = 'Springbock';
+      if (calm) {
+        s.navGuided.clear();
+        s.leftBlindspot = false;
+        s.rightBlindspot = false;
+      } else {
+        s.navGuided.enabled = true;
+        s.navGuided.active = true;
+        s.navGuided.maneuverKind = NavManeuverKind.turn;
+        s.navGuided.maneuverDirection = NavManeuverDirection.right;
+        s.navGuided.maneuverDistance = 85.0;
+        s.navGuided.targetSpeedMs = 6.7;
+        s.rightBlindspot = true;
+        s.rightBlinker = true;
+      }
+      s.notifyNow();
+
+      final ux = HudUxController(persistPreferences: false);
+      final adaptive = AdaptiveArController();
+      if (calm) {
+        adaptive.forceCalmForDemo();
+      }
+      final key = GlobalKey();
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(fontFamily: 'Roboto'),
+        home: RepaintBoundary(
+          key: key,
+          child: AugmentedRoadView(
+            uiState: s,
+            uxController: ux,
+            adaptiveArController: adaptive,
+            background: RawImage(image: frame, fit: BoxFit.cover),
+          ),
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 100));
+      final boundary =
+          key.currentContext!.findRenderObject() as RenderRepaintBoundary;
+      final img = await tester.runAsync(() => boundary.toImage(pixelRatio: 1.0));
+      ux.dispose();
+      await tester.pumpWidget(const SizedBox());
+      return img!;
+    }
+
+    final calmImg = await renderPanel(calm: true);
+    final sharpImg = await renderPanel(calm: false);
+
+    // Composite top-over-bottom (1344 x 1540) with crisp labels so both panels
+    // are full native 1344x760 resolution.
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.drawRect(
+      const Rect.fromLTWH(0, 0, 1344, 1540),
+      Paint()..color = const Color(0xFF0A0F16),
+    );
+    canvas.drawImage(calmImg, const Offset(0, 0), Paint());
+    canvas.drawImage(sharpImg, const Offset(0, 780), Paint());
+    canvas.drawRect(
+      const Rect.fromLTWH(0, 760, 1344, 20),
+      Paint()..color = const Color(0xFF1E293B),
+    );
+
+    void drawTag(String text, double y, Color accent) {
+      final tp = TextPainter(
+        text: TextSpan(
+          text: text,
+          style: TextStyle(
+            fontFamily: 'Roboto',
+            color: accent,
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final bg = RRect.fromRectAndRadius(
+        Rect.fromLTWH(16, y, tp.width + 24, tp.height + 12),
+        const Radius.circular(8),
+      );
+      canvas.drawRRect(bg, Paint()..color = const Color(0xCC060A10));
+      tp.paint(canvas, Offset(28, y + 6));
+    }
+
+    drawTag('TOP: Calm-Highway 25% Glass (65 mph, arCalmFactor = 1.0)', 14, const Color(0xFF2DD4BF));
+    drawTag('BOTTOM: Sharp-Intersection + BSM Conflict Bloom (220 ms -> 1.0)', 794, const Color(0xFFFF6E40));
+
+    final pic = recorder.endRecording();
+    final outImg = await tester.runAsync(() => pic.toImage(1344, 1540));
+    final png = await tester.runAsync(
+      () => outImg!.toByteData(format: ui.ImageByteFormat.png),
+    );
+    File('/workspace/RiViewRC/calibration_out/cal_v3_adaptive_ar.png')
+        .writeAsBytesSync(png!.buffer.asUint8List());
     tester.view.reset();
   });
 }

@@ -43,6 +43,22 @@ class UIState extends ChangeNotifier {
   bool standstill = false;
   bool steeringPressed = false;
   bool longActive = false;
+  bool latActive = false;
+  bool latActiveSeen = false;
+  double desiredSteerDeg = 0.0;
+  bool desiredSteerDegSeen = false;
+
+  /// True when lateral steering control is active (falls back to engaged).
+  bool get isLatActive =>
+      latActiveSeen ? latActive : (enabled || status == UIStatus.engaged);
+
+  /// Absolute steering lag |desired - actual| in degrees (0 when unseen).
+  double get steerLagDeg =>
+      desiredSteerDegSeen ? (desiredSteerDeg - steeringAngleDeg).abs() : 0.0;
+
+  /// Signed steering lag (desired - actual) in degrees (openpilot CCW + = left).
+  double get steerLagSignedDeg =>
+      desiredSteerDegSeen ? (desiredSteerDeg - steeringAngleDeg) : 0.0;
 
   // optional route identifier (for Flag Moment metadata)
   String routeName = '';
@@ -244,6 +260,21 @@ class UIState extends ChangeNotifier {
     if (data.containsKey('longActive')) {
       longActive = parseBoolParam(data['longActive']) ?? longActive;
     }
+    if (data.containsKey('latActive')) {
+      final v = parseBoolParam(data['latActive']);
+      if (v != null) {
+        latActive = v;
+        latActiveSeen = true;
+      }
+    }
+    final actuators = data['actuators'];
+    if (actuators is Map && actuators['steeringAngleDeg'] is num) {
+      desiredSteerDeg = (actuators['steeringAngleDeg'] as num).toDouble();
+      desiredSteerDegSeen = true;
+    } else if (data['desiredSteerDeg'] is num) {
+      desiredSteerDeg = (data['desiredSteerDeg'] as num).toDouble();
+      desiredSteerDegSeen = true;
+    }
     // no notify — picked up on next modelV2
   }
 
@@ -268,6 +299,20 @@ class UIState extends ChangeNotifier {
 
   void applyControlsState(Map<String, dynamic> data) {
     vCruiseDEPRECATED = (data['vCruiseDEPRECATED'] as num?)?.toDouble() ?? 0.0;
+    if (data['desiredSteerDeg'] is num) {
+      desiredSteerDeg = (data['desiredSteerDeg'] as num).toDouble();
+      desiredSteerDegSeen = true;
+    } else {
+      final latState = data['lateralControlState'];
+      if (latState is Map) {
+        final angleState = latState['angleState'];
+        if (angleState is Map && angleState['steeringAngleDesiredDeg'] is num) {
+          desiredSteerDeg =
+              (angleState['steeringAngleDesiredDeg'] as num).toDouble();
+          desiredSteerDegSeen = true;
+        }
+      }
+    }
     // no notify — picked up on next modelV2
   }
 
