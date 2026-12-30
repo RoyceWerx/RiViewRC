@@ -279,6 +279,32 @@ ArmedLaunchSpec? computeArmedLaunchSpec(UIState state) {
   );
 }
 
+/// Median real Dec 29 R1S human turn-in onset: 31.7 m before the nav
+/// `maneuverDistance == 0` reference (peak yaw ~8.9 m before it). The asphalt
+/// slowdown floor bar is anchored on that turn-in onset instead of the
+/// maneuver reference point. Visual projection anchor only — raw
+/// `maneuverDistance` values and text readouts are never modified.
+const double kSlowdownTurnInLeadM = 32.0;
+
+/// Nearest ground distance the floor bar is ever projected at (in front of
+/// the bumper, safely ahead of the camera so z > 0 always holds).
+const double kSlowdownBarNearM = 5.0;
+
+/// Farthest ground distance the floor bar is projected at.
+const double kSlowdownBarFarM = 95.0;
+
+/// Visual anchor distance (m ahead of the camera) for the nav-guided asphalt
+/// slowdown bar: `maneuverDistance - 32 m`, clamped to
+/// [kSlowdownBarNearM, kSlowdownBarFarM]. Once `maneuverDistance <= 37 m`
+/// (turn-in onset reached or passed) the bar rests at the 5 m near-bumper
+/// threshold; the clamp is continuous, so there is no snap at the boundary.
+double asphaltSlowdownNavAnchorM(double maneuverDistanceM) {
+  if (!maneuverDistanceM.isFinite) return kSlowdownBarNearM;
+  return (maneuverDistanceM - kSlowdownTurnInLeadM)
+      .clamp(kSlowdownBarNearM, kSlowdownBarFarM)
+      .toDouble();
+}
+
 /// Pure helper deciding when and where to project the asphalt slowdown /
 /// stop-line floor bar onto the real road surface.
 AsphaltSlowdownBarSpec? computeSlowdownBarSpec(UIState state) {
@@ -288,13 +314,18 @@ AsphaltSlowdownBarSpec? computeSlowdownBarSpec(UIState state) {
       !state.jetlink.bigActive;
 
   double? navDist;
+  // Unshifted nav anchor, used only to decide nav-vs-lead priority exactly as
+  // before the -32 m visual shift (a closer braking lead still wins).
+  double? navPriorityDist;
   double? navTargetMs;
   if (ng.active &&
       ng.targetSpeedMs > 0 &&
       state.vEgo > ng.targetSpeedMs + 0.9 &&
       ng.maneuverDistance > 0 &&
       ng.maneuverDistance <= 120.0) {
-    navDist = ng.maneuverDistance.clamp(5.0, 95.0);
+    // Anchor on the calibrated turn-in onset (maneuverDistance - 32 m).
+    navDist = asphaltSlowdownNavAnchorM(ng.maneuverDistance);
+    navPriorityDist = ng.maneuverDistance.clamp(5.0, 95.0);
     navTargetMs = ng.targetSpeedMs;
   }
 
@@ -319,7 +350,8 @@ AsphaltSlowdownBarSpec? computeSlowdownBarSpec(UIState state) {
 
   if (navDist == null && leadDist == null) return null;
 
-  final bool useLead = leadDist != null && (navDist == null || leadDist < navDist);
+  final bool useLead =
+      leadDist != null && (navPriorityDist == null || leadDist < navPriorityDist);
   final dist = useLead ? leadDist : navDist!;
   final targetMs = useLead ? leadTargetMs : navTargetMs;
 
