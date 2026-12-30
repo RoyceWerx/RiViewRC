@@ -1,8 +1,11 @@
+import AVFoundation
 import Flutter
 import UIKit
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, AVAudioPlayerDelegate {
+  private var chimePlayer: AVAudioPlayer?
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -17,10 +20,10 @@ import UIKit
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
     // wake lock: toggle idle timer via platform channel
-    let channel = FlutterMethodChannel(
+    let wakeChannel = FlutterMethodChannel(
       name: "org.dragonpilot.opview/wake_lock",
       binaryMessenger: engineBridge.applicationRegistrar.messenger())
-    channel.setMethodCallHandler { (call, result) in
+    wakeChannel.setMethodCallHandler { (call, result) in
       if call.method == "setKeepScreenOn" {
         let enabled = (call.arguments as? Bool) ?? true
         UIApplication.shared.isIdleTimerDisabled = enabled
@@ -28,6 +31,45 @@ import UIKit
       } else {
         result(FlutterMethodNotImplemented)
       }
+    }
+
+    // directional L/R stereo micro-chimes (mixWithOthers + duckOthers)
+    let chimesChannel = FlutterMethodChannel(
+      name: "org.dragonpilot.opview/stereo_chimes",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger())
+    chimesChannel.setMethodCallHandler { [weak self] (call, result) in
+      if call.method == "playWav" {
+        if let args = call.arguments as? [String: Any],
+           let wavTyped = args["wav"] as? FlutterStandardTypedData {
+          self?.playStereoWav(wavTyped.data)
+        }
+        result(nil)
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func playStereoWav(_ data: Data) {
+    do {
+      chimePlayer?.stop()
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(.playback, options: [.mixWithOthers, .duckOthers])
+      try session.setActive(true)
+      let player = try AVAudioPlayer(data: data)
+      player.delegate = self
+      player.prepareToPlay()
+      player.play()
+      chimePlayer = player
+    } catch {
+      chimePlayer = nil
+    }
+  }
+
+  func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+    if chimePlayer === player {
+      chimePlayer = nil
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
   }
 }

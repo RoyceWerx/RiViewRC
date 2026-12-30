@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
 import 'package:opview/selfdrive/ui/onroad/flagged_moments.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/services/stereo_chimes.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Strictly Level 2 nav-guided trigger mode (never "Hands-free").
@@ -60,7 +61,8 @@ class HudUxController extends ChangeNotifier {
   NavTriggerMode _triggerMode = NavTriggerMode.blinkerConfirm;
   DrivingPersonality _personality = DrivingPersonality.standard;
   bool _speedLimitAssistPlus5 = true;
-  bool _chimesEnabled = true;
+  ChimeMode _chimeMode = ChimeMode.stereo;
+  bool _adaptiveArEnabled = true;
   bool _demoParkOverride = false;
 
   // Silent auto-flagging state (12 s cooldown per event kind).
@@ -99,7 +101,9 @@ class HudUxController extends ChangeNotifier {
   NavTriggerMode get triggerMode => _triggerMode;
   DrivingPersonality get personality => _personality;
   bool get speedLimitAssistPlus5 => _speedLimitAssistPlus5;
-  bool get chimesEnabled => _chimesEnabled;
+  ChimeMode get chimeMode => _chimeMode;
+  bool get chimesEnabled => _chimeMode != ChimeMode.muted;
+  bool get adaptiveArEnabled => _adaptiveArEnabled;
   bool get demoParkOverride => _demoParkOverride;
 
   void setDemoParkOverride(bool enabled) {
@@ -214,7 +218,17 @@ class HudUxController extends ChangeNotifier {
       }
       _speedLimitAssistPlus5 =
           prefs.getBool('ux_sla_plus5') ?? _speedLimitAssistPlus5;
-      _chimesEnabled = prefs.getBool('ux_chimes') ?? _chimesEnabled;
+      final cmIdx = prefs.getInt('ux_chime_mode');
+      if (cmIdx != null && cmIdx >= 0 && cmIdx < ChimeMode.values.length) {
+        _chimeMode = ChimeMode.values[cmIdx];
+      } else {
+        final legacyChimes = prefs.getBool('ux_chimes');
+        if (legacyChimes != null) {
+          _chimeMode = legacyChimes ? ChimeMode.stereo : ChimeMode.muted;
+        }
+      }
+      _adaptiveArEnabled =
+          prefs.getBool('ux_adaptive_ar') ?? _adaptiveArEnabled;
       notifyListeners();
     } catch (_) {}
   }
@@ -313,10 +327,34 @@ class HudUxController extends ChangeNotifier {
     _saveBool('ux_sla_plus5', _speedLimitAssistPlus5);
   }
 
-  void toggleChimes() {
-    _chimesEnabled = !_chimesEnabled;
+  void cycleChimeMode() {
+    _chimeMode = _chimeMode.next;
     notifyListeners();
-    _saveBool('ux_chimes', _chimesEnabled);
+    _saveInt('ux_chime_mode', _chimeMode.index);
+    _saveBool('ux_chimes', _chimeMode != ChimeMode.muted);
+  }
+
+  void setChimeMode(ChimeMode mode) {
+    if (_chimeMode == mode) return;
+    _chimeMode = mode;
+    notifyListeners();
+    _saveInt('ux_chime_mode', _chimeMode.index);
+    _saveBool('ux_chimes', _chimeMode != ChimeMode.muted);
+  }
+
+  void toggleChimes() => cycleChimeMode();
+
+  void toggleAdaptiveAr() {
+    _adaptiveArEnabled = !_adaptiveArEnabled;
+    notifyListeners();
+    _saveBool('ux_adaptive_ar', _adaptiveArEnabled);
+  }
+
+  void setAdaptiveAr(bool enabled) {
+    if (_adaptiveArEnabled == enabled) return;
+    _adaptiveArEnabled = enabled;
+    notifyListeners();
+    _saveBool('ux_adaptive_ar', _adaptiveArEnabled);
   }
 
   /// Convenience helper to flag the current live or demo HUD moment.

@@ -13,7 +13,9 @@ import 'package:opview/selfdrive/ui/onroad/intent_pill.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:opview/common/transformations.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
+import 'package:opview/selfdrive/ui/onroad/adaptive_ar.dart';
 import 'package:opview/selfdrive/ui/onroad/motion_interpolator.dart';
+import 'package:opview/services/stereo_chimes.dart';
 
 // -- constants (model_renderer.py:14-16) --
 
@@ -177,6 +179,9 @@ class ModelRendererPainter extends CustomPainter {
 
   /// Camera-First AR overlays (tracks, chevrons, curb glow, BSM edges...).
   final bool arEnabled;
+
+  /// Per-frame Calm-Highway / Sharp-Intersection Adaptive AR multipliers.
+  final AdaptiveArSnapshot adaptiveAr;
   final double bottomInset;
 
   /// Video frame size used for BoxFit.cover mapping of normalized YOLO boxes.
@@ -190,6 +195,7 @@ class ModelRendererPainter extends CustomPainter {
     this.nightStealth = false,
     this.arMinimal = false,
     this.arEnabled = true,
+    this.adaptiveAr = AdaptiveArSnapshot.full,
     this.bottomInset = 0,
     this.videoFrameSize = const Size(1920, 1080),
     super.repaint,
@@ -282,13 +288,23 @@ class ModelRendererPainter extends CustomPainter {
     }
   }
 
+  Color _scalePathFillColor(Color c) {
+    final a = clampStealthAlpha(
+      c.a * adaptiveAr.pathFillScale,
+      kStealthCapPathFill,
+      nightStealth: nightStealth,
+    );
+    return c.withValues(alpha: a);
+  }
+
   /// draw path: gradient from bottom to top
   void _drawPath(Canvas canvas, List<Offset> pathPoly) {
     if (pathPoly.isEmpty) return;
 
     // turn / exit intent: subtle blue tint over the planned path
     if (state.navGuided.showPathHighlight) {
-      _drawGradientPolygon(canvas, pathPoly, navIntentColors, [0.0, 0.45, 1.0]);
+      final scaled = [for (final c in navIntentColors) _scalePathFillColor(c)];
+      _drawGradientPolygon(canvas, pathPoly, scaled, [0.0, 0.45, 1.0]);
       return;
     }
 
@@ -300,7 +316,9 @@ class ModelRendererPainter extends CustomPainter {
     final blend = state.throttleBlend.clamp(0.0, 1.0);
     final colors = [
       for (int i = 0; i < throttleColors.length; i++)
-        Color.lerp(noThrottleColors[i], throttleColors[i], blend)!,
+        _scalePathFillColor(
+          Color.lerp(noThrottleColors[i], throttleColors[i], blend)!,
+        ),
     ];
     _drawGradientPolygon(canvas, pathPoly, colors, [0.0, 0.5, 1.0]);
   }
@@ -326,7 +344,12 @@ class ModelRendererPainter extends CustomPainter {
       final pathHue = (60 + state.accelerationX[i] * 35).clamp(0.0, 120.0);
       final saturation = (state.accelerationX[i].abs() * 1.5).clamp(0.0, 1.0);
       final lightness = _lerp(0.95, 0.62, saturation);
-      final alpha = _lerp(0.4, 0.0, ((linGradPoint - 0.375) / 0.375).clamp(0.0, 1.0));
+      final rawAlpha = _lerp(0.4, 0.0, ((linGradPoint - 0.375) / 0.375).clamp(0.0, 1.0));
+      final alpha = clampStealthAlpha(
+        rawAlpha * adaptiveAr.pathFillScale,
+        kStealthCapPathFill,
+        nightStealth: nightStealth,
+      );
 
       _expColors.add(_hslaToColor(pathHue, saturation, lightness, alpha));
       _expStops.add(linGradPoint);
@@ -575,6 +598,7 @@ class ModelRendererPainter extends CustomPainter {
     !identical(oldDelegate.snapshot, snapshot) ||
     oldDelegate.nightStealth != nightStealth ||
     oldDelegate.arMinimal != arMinimal ||
+    oldDelegate.adaptiveAr != adaptiveAr ||
     oldDelegate.arEnabled != arEnabled ||
     oldDelegate.bottomInset != bottomInset ||
     !identical(oldDelegate.carSpaceTransform, carSpaceTransform);
@@ -773,7 +797,7 @@ extension _CameraArOverlays on ModelRendererPainter {
     }
     if (aPts.length < 2) return;
     final poly = ui.Path()..addPolygon([...aPts, ...bPts.reversed], true);
-    final alpha = nightStealth ? 0.16 : 0.30 * pulse;
+    final alpha = (nightStealth ? 0.16 : 0.30 * pulse) * adaptiveAr.exitCarpetScale;
     canvas.drawPath(
       poly,
       Paint()
@@ -800,7 +824,7 @@ extension _CameraArOverlays on ModelRendererPainter {
           Paint()
             ..strokeWidth = 2
             ..color = base.withValues(
-                alpha: (nightStealth ? 0.25 : 0.55) * fade * pulse),
+                alpha: (nightStealth ? 0.25 : 0.55) * fade * pulse * adaptiveAr.exitCarpetScale),
         );
       }
     }
@@ -809,13 +833,14 @@ extension _CameraArOverlays on ModelRendererPainter {
   // -- path feather + chevrons --
   void _drawPathFeather(Canvas canvas, List<Offset> pathPoly) {
     if (pathPoly.length < 3 || nightStealth) return;
+    final railScale = adaptiveAr.pathEdgeRailScale;
     final path = ui.Path()..addPolygon(pathPoly, true);
     canvas.drawPath(
       path,
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 10
-        ..color = _runnerAccent.withValues(alpha: 0.16)
+        ..color = _runnerAccent.withValues(alpha: 0.16 * railScale)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
     );
     canvas.drawPath(
@@ -823,7 +848,7 @@ extension _CameraArOverlays on ModelRendererPainter {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.6
-        ..color = _runnerAccent.withValues(alpha: 0.45),
+        ..color = _runnerAccent.withValues(alpha: 0.45 * railScale),
     );
   }
 
@@ -852,8 +877,15 @@ extension _CameraArOverlays on ModelRendererPainter {
           ..strokeWidth = 2.4
           ..strokeJoin = StrokeJoin.round
           ..strokeCap = StrokeCap.round
-          ..color =
-              accent.withValues(alpha: (nightStealth ? 0.35 : 0.75) * fade),
+          ..color = accent.withValues(
+            alpha: clampStealthAlpha(
+              (nightStealth ? kStealthCapChevrons : 0.75) *
+                  fade *
+                  adaptiveAr.chevronScale,
+              kStealthCapChevrons,
+              nightStealth: nightStealth,
+            ),
+          ),
       );
     }
   }
@@ -901,8 +933,17 @@ extension _CameraArOverlays on ModelRendererPainter {
     final bR = _ground(dBack, yBack + halfW);
 
     final coreColor = spec.coreColor;
-    final coreA = spec.coreAlpha(nightStealth: nightStealth);
-    final skirtA = spec.skirtAlpha(nightStealth: nightStealth);
+    final barScale = adaptiveAr.slowdownBarScale;
+    final coreA = clampStealthAlpha(
+      spec.coreAlpha(nightStealth: nightStealth) * barScale,
+      kStealthCapFloorBar,
+      nightStealth: nightStealth,
+    );
+    final skirtA = clampStealthAlpha(
+      spec.skirtAlpha(nightStealth: nightStealth) * barScale,
+      kStealthCapFloorBar,
+      nightStealth: nightStealth,
+    );
 
     // 1.5 m perspective-flat gradient skirt fading behind the line
     if (bL != null && bR != null) {
@@ -937,7 +978,7 @@ extension _CameraArOverlays on ModelRendererPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = spec.strokeWidth + 4.5
           ..strokeCap = StrokeCap.round
-          ..color = coreColor.withValues(alpha: 0.22)
+          ..color = coreColor.withValues(alpha: 0.22 * barScale)
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4),
       );
     }
@@ -1016,7 +1057,8 @@ extension _CameraArOverlays on ModelRendererPainter {
     final color = isVulnerable ? _vulnerableAmber : _leadColor(t);
     final a = t.alpha;
     final nightCap = isVulnerable ? 0.70 : 0.55;
-    final coreAlpha = (nightStealth ? nightCap : 0.95) * a;
+    final coreAlpha =
+        (nightStealth ? nightCap : 0.95) * a * adaptiveAr.leadCradleScale;
     final isHeavy = t.snappedCls == 3 ||
         t.snappedCls == 4 ||
         t.label == 'SEMI' ||
@@ -1156,7 +1198,8 @@ extension _CameraArOverlays on ModelRendererPainter {
     final color = isVulnerable
         ? _vulnerableAmber
         : (closing ? (t.vRel < -3.0 ? _arCrimson : _arAmber) : _arSlate);
-    final a = t.alpha * (t.dRel > 80 ? 0.6 : 1.0);
+    final a =
+        t.alpha * (t.dRel > 80 ? 0.6 : 1.0) * adaptiveAr.adjacentBracketScale;
     final nightCap = isVulnerable ? 0.70 : 0.35;
 
     final sb = t.snappedBox;
@@ -1426,16 +1469,30 @@ extension _CameraArOverlays on ModelRendererPainter {
       final pulse = active ? 0.62 + 0.38 * _pulse(3.0) : 1.0;
       final List<Color> colors;
       final List<double> stops;
+      final bsmScale = adaptiveAr.bsmArcScale;
       if (active) {
-        final core = (nightStealth ? 0.60 : 0.72) * pulse;
+        final core = clampStealthAlpha(
+          (nightStealth ? kStealthCapBsmConflict : 0.72) * pulse * bsmScale,
+          kStealthCapBsmConflict,
+          nightStealth: nightStealth,
+        );
+        final mid = clampStealthAlpha(
+          0.38 * pulse * bsmScale,
+          kStealthCapBsmConflict,
+          nightStealth: nightStealth,
+        );
         colors = [
           const Color(0xFFFF3B30).withValues(alpha: core),
-          const Color(0xFFF59E0B).withValues(alpha: 0.38 * pulse),
+          const Color(0xFFF59E0B).withValues(alpha: mid),
           const Color(0xFFF59E0B).withValues(alpha: 0),
         ];
         stops = const [0.0, 0.45, 1.0];
       } else {
-        final edge = nightStealth ? 0.22 : 0.34;
+        final edge = clampStealthAlpha(
+          (nightStealth ? 0.22 : 0.34) * bsmScale,
+          kStealthCapBsmConflict,
+          nightStealth: nightStealth,
+        );
         colors = [
           const Color(0xFFF59E0B).withValues(alpha: edge),
           const Color(0xFFF59E0B).withValues(alpha: 0),
@@ -1462,8 +1519,20 @@ extension _CameraArOverlays on ModelRendererPainter {
           ? Rect.fromLTRB(0, barTop, barW, barBottom)
           : Rect.fromLTRB(size.width - barW, barTop, size.width, barBottom);
       final barColor = active
-          ? const Color(0xFFFF3B30).withValues(alpha: (nightStealth ? 0.70 : 0.95) * pulse)
-          : const Color(0xFFF59E0B).withValues(alpha: nightStealth ? 0.60 : 0.92);
+          ? const Color(0xFFFF3B30).withValues(
+              alpha: clampStealthAlpha(
+                (nightStealth ? kStealthCapBsmConflict : 0.95) * pulse * bsmScale,
+                kStealthCapBsmConflict,
+                nightStealth: nightStealth,
+              ),
+            )
+          : const Color(0xFFF59E0B).withValues(
+              alpha: clampStealthAlpha(
+                (nightStealth ? kStealthCapBsmConflict : 0.92) * bsmScale,
+                kStealthCapBsmConflict,
+                nightStealth: nightStealth,
+              ),
+            );
       canvas.drawRRect(
         RRect.fromRectAndRadius(barRect, Radius.circular(barW / 2)),
         Paint()..color = barColor,
@@ -1505,7 +1574,13 @@ extension _CameraArOverlays on ModelRendererPainter {
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round
         ..strokeWidth = 3.5
-        ..color = const Color(0xFFFF3B30).withValues(alpha: nightStealth ? 0.75 : 0.98)
+        ..color = const Color(0xFFFF3B30).withValues(
+          alpha: clampStealthAlpha(
+            (nightStealth ? kStealthCapBsmConflict : 0.98) * adaptiveAr.bsmArcScale,
+            kStealthCapBsmConflict,
+            nightStealth: nightStealth,
+          ),
+        )
         ..isAntiAlias = true,
     );
   }
@@ -1549,6 +1624,11 @@ class CameraArModelLayer extends StatefulWidget {
   final Rect contentRect;
   final bool nightStealth;
   final bool arMinimal;
+  final bool adaptiveArEnabled;
+  final ChimeMode chimeMode;
+  final AdaptiveArController? adaptiveArController;
+  final StereoChimeEngine? stereoChimeEngine;
+  final ValueNotifier<double>? chromeOpacityNotifier;
   final double bottomInset;
 
   const CameraArModelLayer({
@@ -1558,6 +1638,11 @@ class CameraArModelLayer extends StatefulWidget {
     required this.contentRect,
     this.nightStealth = false,
     this.arMinimal = false,
+    this.adaptiveArEnabled = true,
+    this.chimeMode = ChimeMode.stereo,
+    this.adaptiveArController,
+    this.stereoChimeEngine,
+    this.chromeOpacityNotifier,
     this.bottomInset = 0,
   });
 
@@ -1568,10 +1653,18 @@ class CameraArModelLayer extends StatefulWidget {
 class _CameraArModelLayerState extends State<CameraArModelLayer>
     with SingleTickerProviderStateMixin {
   final VectorSceneInterpolator _interp = VectorSceneInterpolator();
+  late final AdaptiveArController _ownAdaptiveAr;
+  late final StereoChimeEngine _ownChimeEngine;
   final ValueNotifier<int> _frame = ValueNotifier<int>(0);
   Ticker? _ticker;
   Duration _last = Duration.zero;
   VectorSceneSnapshot? _snapshot;
+  AdaptiveArSnapshot _arSnapshot = AdaptiveArSnapshot.full;
+
+  AdaptiveArController get _adaptiveAr =>
+      widget.adaptiveArController ?? _ownAdaptiveAr;
+  StereoChimeEngine get _chimeEngine =>
+      widget.stereoChimeEngine ?? _ownChimeEngine;
 
   static bool get _inWidgetTest => WidgetsBinding.instance.runtimeType
       .toString()
@@ -1610,15 +1703,31 @@ class _CameraArModelLayerState extends State<CameraArModelLayer>
   @override
   void initState() {
     super.initState();
+    _ownAdaptiveAr = AdaptiveArController();
+    _ownChimeEngine = StereoChimeEngine();
     _snapshot = _interp.step(
       widget.state,
       0,
       projectToNormalizedCam: _projectToNormalizedCam,
     );
+    _arSnapshot = _adaptiveAr.step(
+      widget.state,
+      0,
+      enabled: widget.adaptiveArEnabled,
+    );
+    _syncChromeOpacity();
     // A perpetual ticker would keep pumpAndSettle from ever settling in widget
     // tests; there, UIState notifications drive interpolation instead.
     if (!_inWidgetTest) {
       _ticker = createTicker(_onTick)..start();
+    }
+  }
+
+  void _syncChromeOpacity() {
+    final notifier = widget.chromeOpacityNotifier;
+    if (notifier != null &&
+        (notifier.value - _arSnapshot.chromeOpacity).abs() > 0.01) {
+      notifier.value = _arSnapshot.chromeOpacity;
     }
   }
 
@@ -1630,6 +1739,18 @@ class _CameraArModelLayerState extends State<CameraArModelLayer>
       widget.state,
       dt,
       projectToNormalizedCam: _projectToNormalizedCam,
+    );
+    _arSnapshot = _adaptiveAr.step(
+      widget.state,
+      dt,
+      enabled: widget.adaptiveArEnabled,
+    );
+    _syncChromeOpacity();
+    _chimeEngine.evaluate(
+      widget.state,
+      dt: dt,
+      mode: widget.chimeMode,
+      nightStealth: widget.nightStealth,
     );
     _frame.value++;
   }
@@ -1643,6 +1764,12 @@ class _CameraArModelLayerState extends State<CameraArModelLayer>
         1 / 60,
         projectToNormalizedCam: _projectToNormalizedCam,
       );
+      _arSnapshot = _adaptiveAr.step(
+        widget.state,
+        1 / 60,
+        enabled: widget.adaptiveArEnabled,
+      );
+      _syncChromeOpacity();
     }
   }
 
@@ -1666,6 +1793,7 @@ class _CameraArModelLayerState extends State<CameraArModelLayer>
           snapshot: _snapshot,
           nightStealth: widget.nightStealth,
           arMinimal: widget.arMinimal,
+          adaptiveAr: _arSnapshot,
           bottomInset: widget.bottomInset,
           repaint: _frame,
         ),

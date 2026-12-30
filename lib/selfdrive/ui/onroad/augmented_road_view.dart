@@ -12,7 +12,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:opview/common/transformations.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/selfdrive/ui/onroad/adaptive_ar.dart';
 import 'package:opview/selfdrive/ui/onroad/model_renderer.dart';
+import 'package:opview/services/stereo_chimes.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/alert_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
@@ -55,6 +57,12 @@ class AugmentedRoadView extends StatefulWidget {
   /// Optional animation phase (0..1) for 3D Vector View when externally driven.
   final double? vectorAnimPhase;
 
+  /// Optional external Adaptive AR controller (e.g. driven by Demo Mode or tests).
+  final AdaptiveArController? adaptiveArController;
+
+  /// Optional external Stereo Chime engine (e.g. for Demo Mode previews or tests).
+  final StereoChimeEngine? stereoChimeEngine;
+
   const AugmentedRoadView({
     super.key,
     required this.uiState,
@@ -66,6 +74,8 @@ class AugmentedRoadView extends StatefulWidget {
     this.scenarioLabel = '',
     this.uxBottomInset = 0,
     this.vectorAnimPhase,
+    this.adaptiveArController,
+    this.stereoChimeEngine,
   });
 
   @override
@@ -75,10 +85,20 @@ class AugmentedRoadView extends StatefulWidget {
 class _AugmentedRoadViewState extends State<AugmentedRoadView>
     with SingleTickerProviderStateMixin {
   AnimationController? _vectorClock;
+  late final AdaptiveArController _ownAdaptiveAr;
+  late final StereoChimeEngine _ownChimeEngine;
+  final ValueNotifier<double> _chromeOpacity = ValueNotifier<double>(1.0);
+
+  AdaptiveArController get _adaptiveAr =>
+      widget.adaptiveArController ?? _ownAdaptiveAr;
+  StereoChimeEngine get _chimeEngine =>
+      widget.stereoChimeEngine ?? _ownChimeEngine;
 
   @override
   void initState() {
     super.initState();
+    _ownAdaptiveAr = AdaptiveArController();
+    _ownChimeEngine = StereoChimeEngine();
     // Photorealistic vehicle sprites: decode once, repaint when ready.
     VehicleSpriteAtlas.instance.addListener(_onSpritesReady);
     VehicleSpriteAtlas.instance.ensureLoaded();
@@ -94,6 +114,7 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
   void dispose() {
     VehicleSpriteAtlas.instance.removeListener(_onSpritesReady);
     _vectorClock?.dispose();
+    _chromeOpacity.dispose();
     super.dispose();
   }
 
@@ -171,6 +192,11 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
                     contentRect: contentRect,
                     nightStealth: nightStealth,
                     arMinimal: ux?.arMinimal ?? false,
+                    adaptiveArEnabled: ux?.adaptiveArEnabled ?? true,
+                    chimeMode: ux?.chimeMode ?? ChimeMode.stereo,
+                    adaptiveArController: _adaptiveAr,
+                    stereoChimeEngine: _chimeEngine,
+                    chromeOpacityNotifier: _chromeOpacity,
                     bottomInset: widget.uxBottomInset,
                   ),
                 ),
@@ -218,6 +244,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
                   uiState: widget.uiState,
                   uxController: ux,
                   source: widget.uxSource,
+                  chromeOpacityNotifier: _chromeOpacity,
+                  onChromeInteraction: _adaptiveAr.notifyUserInteraction,
                   scenarioLabel: widget.scenarioLabel,
                   bottomInset: widget.uxBottomInset,
                 ),

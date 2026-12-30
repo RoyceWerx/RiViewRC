@@ -7,6 +7,7 @@
 
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/onroad/flagged_moments.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
@@ -14,6 +15,7 @@ import 'package:opview/selfdrive/ui/onroad/hud_renderer.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
 import 'package:opview/selfdrive/ui/onroad/park_review_sheet.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/services/stereo_chimes.dart';
 
 class HudUxOverlay extends StatefulWidget {
   final UIState uiState;
@@ -21,6 +23,8 @@ class HudUxOverlay extends StatefulWidget {
   final String source; // 'live' | 'demo'
   final String scenarioLabel;
   final double bottomInset;
+  final ValueListenable<double>? chromeOpacityNotifier;
+  final VoidCallback? onChromeInteraction;
 
   const HudUxOverlay({
     super.key,
@@ -29,6 +33,8 @@ class HudUxOverlay extends StatefulWidget {
     required this.source,
     this.scenarioLabel = '',
     this.bottomInset = 0,
+    this.chromeOpacityNotifier,
+    this.onChromeInteraction,
   });
 
   @override
@@ -86,10 +92,17 @@ class _HudUxOverlayState extends State<HudUxOverlay> {
 
   @override
   Widget build(BuildContext context) {
+    final listenables = <Listenable>[
+      widget.uxController,
+      widget.uiState,
+      if (widget.chromeOpacityNotifier != null) widget.chromeOpacityNotifier!,
+    ];
     return ListenableBuilder(
-      listenable: Listenable.merge([widget.uxController, widget.uiState]),
+      listenable: Listenable.merge(listenables),
       builder: (context, _) {
         final ux = widget.uxController;
+        final chromeAlpha =
+            (widget.chromeOpacityNotifier?.value ?? 1.0).clamp(0.0, 1.0);
 
         // Night Stealth strips all extra chrome, leaving only a subtle exit target.
         if (ux.nightStealthEnabled) {
@@ -117,12 +130,17 @@ class _HudUxOverlayState extends State<HudUxOverlay> {
                 curve: Curves.easeOutCubic,
                 top: ux.telemetryStripOpen ? 46 : 104,
                 right: 18,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
+                child: Listener(
+                  onPointerDown: (_) => widget.onChromeInteraction?.call(),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      AnimatedOpacity(
+                        duration: const Duration(milliseconds: 180),
+                        opacity: chromeAlpha,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
                         _MiniTogglePill(
                           key: const Key('toggle-vector-view'),
                           icon: ux.vectorViewEnabled
@@ -166,11 +184,13 @@ class _HudUxOverlayState extends State<HudUxOverlay> {
                         ),
                       ],
                     ),
+                      ),
                     if (ux.telemetryStripOpen) ...[
                       const SizedBox(height: 8),
                       _JetlinkTelemetryStrip(uiState: widget.uiState),
                     ],
                   ],
+                ),
                 ),
               ),
 
@@ -194,7 +214,14 @@ class _HudUxOverlayState extends State<HudUxOverlay> {
                 right: 16,
                 bottom: widget.bottomInset + 12,
                 child: Center(
-                  child: _QuickControlDock(ux: ux),
+                  child: Listener(
+                    onPointerDown: (_) => widget.onChromeInteraction?.call(),
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 180),
+                      opacity: ux.quickDockOpen ? 1.0 : chromeAlpha,
+                      child: _QuickControlDock(ux: ux),
+                    ),
+                  ),
                 ),
               ),
 
@@ -998,14 +1025,23 @@ class _QuickControlDock extends StatelessWidget {
                     ),
                     _DockPill(
                       key: const Key('dock-chimes'),
-                      icon: ux.chimesEnabled
-                          ? Icons.volume_up_rounded
-                          : Icons.volume_off_rounded,
+                      icon: Icons.spatial_audio_rounded,
                       title: 'Chimes',
-                      value: ux.chimesEnabled ? 'On' : 'Muted',
-                      active: ux.chimesEnabled,
-                      accent: const Color(0xFF80D8A6),
-                      onTap: ux.toggleChimes,
+                      value: ux.chimeMode.label,
+                      active: ux.chimeMode != ChimeMode.muted,
+                      accent: ux.chimeMode == ChimeMode.safetyOnly
+                          ? const Color(0xFFE8A838)
+                          : const Color(0xFF80D8A6),
+                      onTap: ux.cycleChimeMode,
+                    ),
+                    _DockPill(
+                      key: const Key('dock-adaptive-ar'),
+                      icon: Icons.auto_awesome_rounded,
+                      title: 'Adaptive AR',
+                      value: ux.adaptiveArEnabled ? 'On' : 'Full AR',
+                      active: ux.adaptiveArEnabled,
+                      accent: const Color(0xFF2DD4BF),
+                      onTap: ux.toggleAdaptiveAr,
                     ),
                     _DockPill(
                       key: const Key('dock-curb-margin'),
