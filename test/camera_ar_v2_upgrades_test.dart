@@ -247,7 +247,9 @@ void main() {
         ..targetSpeedMs = 5.36;
       final navSpec = computeSlowdownBarSpec(s);
       expect(navSpec, isNotNull);
-      expect(navSpec!.distanceM, closeTo(42.0, 0.01));
+      // Anchored on turn-in onset: 42 m - 32 m = 10 m (raw maneuverDistance untouched).
+      expect(navSpec!.distanceM, closeTo(10.0, 0.01));
+      expect(s.navGuided.maneuverDistance, closeTo(42.0, 0.01));
       expect(navSpec.labelText(isMetric: false), '12 mph');
       expect(navSpec.coreAlpha(nightStealth: true), lessThanOrEqualTo(0.45));
       expect(navSpec.skirtAlpha(nightStealth: true), lessThanOrEqualTo(0.08));
