@@ -80,6 +80,24 @@ const viewFrameFromDeviceFrame = [
 // calibrationd default height
 const heightInit = 1.22;
 
+/// Overlay zoom for the road camera stream.
+///
+/// Stock bigscreen openpilot zooms the road video texture by 1.1 and applies
+/// the same 1.1 to the overlay. RiViewRC draws the WebRTC frame with plain
+/// BoxFit.cover (no texture zoom), so the overlay must use 1.0 to land on the
+/// real road. Verified on Dec 29 R1S fcamera.hevc (mici os04c10, 1344x760):
+/// model lane lines sit on the painted lines at 1.0 and splay outside them at 1.1.
+const kRoadOverlayZoom = 1.0;
+
+/// Wide camera stream overlay zoom. The wide stream is also shown with plain
+/// BoxFit.cover, so no extra zoom (stock wide zoom of 2.0 assumes a zoomed texture).
+const kWideOverlayZoom = 1.0;
+
+/// openpilot RADAR_TO_CAMERA: radar dRel is measured from the radar, about
+/// 1.52 m ahead of the camera/model frame origin used by modelV2 and the
+/// projection. Add it to radar distances before projecting.
+const kRadarToCamera = 1.52;
+
 // -- matrix math --
 
 /// 3x3 matrix multiply: C = A @ B

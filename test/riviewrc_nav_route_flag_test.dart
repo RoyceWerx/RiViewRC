@@ -176,24 +176,25 @@ void main() {
 
       // Default demo route source: Rivian Maps (teal dot + label).
       expect(find.byKey(const Key('route-source-rivian-maps')), findsOneWidget);
-      expect(find.text('Rivian Maps'), findsOneWidget);
+      expect(find.text('Rivian Maps'), findsNothing);
 
       await tester.tap(find.byKey(const Key('demo-route-source')));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
       expect(find.byKey(const Key('route-source-mapbox')), findsOneWidget);
-      expect(find.text('Mapbox'), findsOneWidget);
+      expect(find.text('Mapbox'), findsNothing);
       expect(find.byKey(const Key('route-source-rivian-maps')), findsNothing);
 
       await tester.tap(find.byKey(const Key('demo-route-source')));
       await tester.pump();
-      expect(find.byKey(const Key('nav-route-status-row')), findsNothing);
+      expect(find.byKey(const Key('blinker-confirm-pill')), findsNothing);
 
       await tester.tap(find.byKey(const Key('demo-block-reason')));
       await tester.pump();
-      expect(find.text('Waiting · Road Edge'), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const Key('blinker-confirm-pill')), matching: find.text('Hold: Road Edge')), findsOneWidget);
       await tester.tap(find.byKey(const Key('demo-block-reason')));
       await tester.pump();
-      expect(find.text('Slow to turn'), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const Key('blinker-confirm-pill')), matching: find.textContaining('Slow ')), findsOneWidget);
 
       // Status rides inside the blinker-confirm pill.
       await tester.tap(find.byKey(const Key('demo-block-reason')));
@@ -202,7 +203,10 @@ void main() {
       await tester.pump();
       await tester.tap(find.byKey(const Key('demo-route-source')));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
       await tester.tap(find.byKey(const Key('scenario-blinkerConfirm')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
       await tester.pump();
       expect(find.byKey(const Key('blinker-confirm-pill')), findsOneWidget);
       expect(
@@ -216,7 +220,8 @@ void main() {
       // ...and inside the slowdown pill.
       await tester.tap(find.byKey(const Key('scenario-highwayExit')));
       await tester.pump();
-      expect(find.text('Slowing for exit · 40 mph'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.text('Slowing · 40 mph'), findsOneWidget);
       expect(find.byKey(const Key('route-source-rivian-maps')), findsOneWidget);
     });
 
@@ -234,19 +239,20 @@ void main() {
 
       await tester.tap(find.byKey(const Key('demo-exit-lane-prep')));
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('Prep right lane'), findsOneWidget);
+      expect(find.textContaining('Prep Right Lane'), findsOneWidget);
       expect(find.byKey(const Key('fsd-vector-view')), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('demo-bsm-blocked-exit')));
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('Waiting · Blind Spot'), findsOneWidget);
-      expect(find.text('Prep right lane'), findsNothing);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.textContaining('Hold: BSM'), findsOneWidget);
+      expect(find.textContaining('Prep Right Lane'), findsNothing);
 
       await tester.tap(find.byKey(const Key('demo-bsm-blocked-exit')));
       await tester.pump();
       await tester.tap(find.byKey(const Key('demo-exit-lane-prep')));
       await tester.pump();
-      expect(find.text('Prep right lane'), findsNothing);
+      expect(find.textContaining('Prep Right Lane'), findsNothing);
     });
   });
 

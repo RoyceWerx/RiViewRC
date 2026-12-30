@@ -6,7 +6,6 @@
 
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
-import 'package:opview/selfdrive/ui/onroad/nav_status_tag.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 // -- constants (hud_renderer.py) --
@@ -21,11 +20,6 @@ const _fontMaxSpeed = 40.0;
 const _fontSetSpeed = 90.0;
 
 // nav / jetlink pill layout (1080p reference)
-const _pillFont = 28.0;
-const _pillPadH = 24.0;
-const _pillPadV = 12.0;
-const _pillRadius = 22.0;
-const _cueTop = 290.0; // below speed unit, clear of MAX box + lead chevrons
 const _jetlinkTop = 48.0;
 const _jetlinkRight = 40.0;
 const _jetlinkFont = 22.0;
@@ -86,8 +80,6 @@ class HudRenderer extends StatelessWidget {
         if (!nightStealth) _headerGradient(),
         if (!nightStealth && uiState.isCruiseAvailable) _setSpeedBox(),
         _currentSpeed(),
-        ..._navGuidedCues(),
-        ..._routeStatusPill(),
         if (!nightStealth && !hideJetlinkPill && formatJetlinkStatusPill(uiState.jetlink) != null)
           _jetlinkPill(),
       ],
@@ -181,31 +173,49 @@ class HudRenderer extends StatelessWidget {
                 ),
               ),
             ),
+            // Keep MAX + set speed on one line each and scale the pair down
+            // to fit the glass card. Without this, a wide fallback font (or a
+            // 3-digit set speed) wraps the number onto a second line and the
+            // column overflows the fixed-height card (~44 px at 1920x1080).
             Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    'MAX',
-                    style: TextStyle(
-                      color: maxColor,
-                      fontSize: _fontMaxSpeed * scale,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.4 * scale,
-                      height: 1.2,
-                    ),
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: 8 * scale,
+                  vertical: 6 * scale,
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        'MAX',
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          color: maxColor,
+                          fontSize: _fontMaxSpeed * scale,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.4 * scale,
+                          height: 1.2,
+                        ),
+                      ),
+                      Text(
+                        speedText,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          color: speedColor,
+                          fontSize: _fontSetSpeed * scale,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          height: 1.08,
+                        ),
+                      ),
+                    ],
                   ),
-                  Text(
-                    speedText,
-                    style: TextStyle(
-                      color: speedColor,
-                      fontSize: _fontSetSpeed * scale,
-                      fontWeight: FontWeight.w700,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                      height: 1.08,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ],
@@ -264,96 +274,6 @@ class HudRenderer extends StatelessWidget {
     );
   }
 
-  /// nav-guided: at most one primary cue (blinker lives in AlertRenderer)
-  List<Widget> _navGuidedCues() {
-    final mode = navGuidedHudMode(uiState.navGuided);
-    switch (mode) {
-      case NavGuidedHudMode.slowdown:
-        return [
-          _centeredPill(
-            text: formatNavGuidedSlowdownCue(uiState.navGuided,
-                isMetric: uiState.isMetric),
-            fill: HudColors.slowdownBlueFill,
-            border: HudColors.slowdownBlue,
-            pulse: false,
-          ),
-        ];
-      case NavGuidedHudMode.preAction:
-        return [
-          _centeredPill(
-            text: formatNavGuidedPreActionCue(uiState.navGuided),
-            fill: HudColors.preActionFill,
-            border: HudColors.preActionCyan,
-            pulse: true,
-          ),
-        ];
-      case NavGuidedHudMode.blinkerConfirm:
-      case NavGuidedHudMode.none:
-        return const [];
-    }
-  }
-
-  /// Compact route-status pill (Rivian Maps / Mapbox dot, hold reason, lane
-  /// prep) shown only when no nav cue pill is on screen. The blinker-confirm
-  /// pill (AlertRenderer) and the slowdown / pre-action pills carry it inline.
-  List<Widget> _routeStatusPill() {
-    final ng = uiState.navGuided;
-    if (!ng.hasRouteStatus) return const [];
-    if (navGuidedHudMode(ng) != NavGuidedHudMode.none) return const [];
-    // Full-screen stock alerts own the surface.
-    if (uiState.alertSize == 3) return const [];
-    return [
-      Positioned(
-        top: _cueTop * scale,
-        left: 80 * scale,
-        right: 80 * scale,
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: NavRouteStatusPill(
-            navGuided: ng,
-            scale: scale,
-            nightStealth: nightStealth,
-          ),
-        ),
-      ),
-    ];
-  }
-
-  Widget _centeredPill({
-    required String text,
-    required Color fill,
-    required Color border,
-    required bool pulse,
-  }) {
-    final ng = uiState.navGuided;
-    return Positioned(
-      top: _cueTop * scale,
-      left: 80 * scale,
-      right: 80 * scale,
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: _HudPill(
-          text: text,
-          fill: fill,
-          border: border,
-          scale: scale,
-          fontSize: _pillFont,
-          padH: _pillPadH,
-          padV: _pillPadV,
-          radius: _pillRadius,
-          pulse: pulse,
-          footer: ng.hasRouteStatus
-              ? NavRouteStatusRow(
-                  navGuided: ng,
-                  scale: scale,
-                  nightStealth: nightStealth,
-                )
-              : null,
-        ),
-      ),
-    );
-  }
-
   Widget _jetlinkPill() {
     final jl = uiState.jetlink;
     final text = formatJetlinkStatusPill(jl)!;
@@ -388,9 +308,6 @@ class _HudPill extends StatefulWidget {
   final double radius;
   final bool pulse;
 
-  /// Optional compact status row drawn under [text] inside the same pill.
-  final Widget? footer;
-
   const _HudPill({
     required this.text,
     required this.fill,
@@ -401,7 +318,6 @@ class _HudPill extends StatefulWidget {
     required this.padV,
     required this.radius,
     required this.pulse,
-    this.footer,
   });
 
   @override
@@ -496,10 +412,6 @@ class _HudPillState extends State<_HudPill> with SingleTickerProviderStateMixin 
               letterSpacing: 0.25,
             ),
           ),
-          if (widget.footer != null) ...[
-            SizedBox(height: 5 * widget.scale),
-            widget.footer!,
-          ],
         ],
       ),
     );

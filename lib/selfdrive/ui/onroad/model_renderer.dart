@@ -9,6 +9,7 @@ import 'dart:math';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/selfdrive/ui/onroad/intent_pill.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:opview/common/transformations.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
@@ -125,7 +126,7 @@ class ModelRendererPainter extends CustomPainter {
     ));
 
     // project path (shorten for lead vehicle)
-    if (state.leadOne != null && state.leadOne!['status'] == true) {
+    if (state.leadOne != null && leadIsPresent(state.leadOne)) {
       final leadD = (state.leadOne!['dRel'] as num).toDouble() * 2.0;
       maxDist = (leadD - min(leadD * 0.35, 10.0)).clamp(0.0, maxDist);
     }
@@ -235,9 +236,13 @@ class ModelRendererPainter extends CustomPainter {
   void _drawLeadIndicators(Canvas canvas, List<double> pathX) {
     final leads = [state.leadOne, state.leadTwo];
     for (final lead in leads) {
-      if (lead == null || lead['status'] != true) continue;
+      if (!leadIsPresent(lead)) continue;
 
-      final dRel = (lead['dRel'] as num).toDouble();
+      var dRel = (lead!['dRel'] as num).toDouble();
+      // cereal radarState leads are in the radar frame
+      if (lead.containsKey('present') || lead.containsKey('radar')) {
+        dRel += kRadarToCamera;
+      }
       final vRel = (lead['vRel'] as num).toDouble();
       final yRel = (lead['yRel'] as num).toDouble();
       final idx = _getPathLengthIdx(pathX, dRel);
@@ -1013,31 +1018,127 @@ extension _CameraArOverlays on ModelRendererPainter {
     }
   }
 
-  // -- blind spot edge glow: 36 dp, amber passive, pulsing crimson when the
-  // blinker is on toward the occupied lane --
+  // -- Rivian BSM edge cues --
+  // Passive occupied: feathered curved arc on that vertical edge (42 dp wide,
+  // 22%..82% of screen height, amber 34% at the edge -> 0 inward; 22% in Night
+  // Stealth) plus a crisp 3 dp inner amber bar along the middle 30%.
+  // Active conflict (blinker toward the occupied side, blockReason blindspot,
+  // or an active turn/exit toward it): 64 dp crimson-amber arc pulsing at
+  // 3.0 Hz (60% in Night Stealth) and the projected lane line on that side
+  // solidifies to crimson.
   void _drawBlindspotEdgeGlow(Canvas canvas, Size size) {
-    const dp = 36.0;
+    final scale = (contentRect.height / 1080.0).clamp(0.5, 2.0).toDouble();
+    final conflict = bsmActiveConflict(state);
+    final conflictSide = bsmActiveConflictSide(state);
+    final ngBlocked = state.navGuided.blockReasonKey == 'blindspot';
+
     void side(bool left) {
-      final toward = left ? state.leftBlinker : state.rightBlinker;
-      final color = toward ? _arCrimson : _arAmber;
-      final pulse = toward && !nightStealth ? 0.55 + 0.45 * _pulse(2.2) : 0.85;
-      final alpha = (nightStealth ? 0.35 : 0.62) * pulse;
-      final rect = left
-          ? Rect.fromLTWH(0, 0, dp, size.height)
-          : Rect.fromLTWH(size.width - dp, 0, dp, size.height);
-      canvas.drawRect(
-        rect,
+      final occupied = left ? state.leftBlindspot : state.rightBlindspot;
+      final sideSign = left ? -1 : 1;
+      final active = conflict &&
+          (occupied || ngBlocked) &&
+          (conflictSide == 0 || conflictSide == sideSign ||
+              (left ? state.leftBlinker : state.rightBlinker));
+      if (!occupied && !active) return;
+
+      final top = size.height * 0.22;
+      final bottom = size.height * 0.82;
+      final edgeX = left ? 0.0 : size.width;
+      final dir = left ? 1.0 : -1.0;
+      final w = (active ? 64.0 : 42.0) * scale;
+
+      // Curved arc: quadratic bowing inward at mid-height.
+      final path = ui.Path()
+        ..moveTo(edgeX, top)
+        ..quadraticBezierTo(edgeX + dir * w * 1.35, (top + bottom) / 2, edgeX, bottom)
+        ..lineTo(edgeX, top)
+        ..close();
+
+      final pulse = active ? 0.62 + 0.38 * _pulse(3.0) : 1.0;
+      final List<Color> colors;
+      final List<double> stops;
+      if (active) {
+        final core = (nightStealth ? 0.60 : 0.72) * pulse;
+        colors = [
+          const Color(0xFFFF3B30).withValues(alpha: core),
+          const Color(0xFFF59E0B).withValues(alpha: 0.38 * pulse),
+          const Color(0xFFF59E0B).withValues(alpha: 0),
+        ];
+        stops = const [0.0, 0.45, 1.0];
+      } else {
+        final edge = nightStealth ? 0.22 : 0.34;
+        colors = [
+          const Color(0xFFF59E0B).withValues(alpha: edge),
+          const Color(0xFFF59E0B).withValues(alpha: 0),
+        ];
+        stops = const [0.0, 1.0];
+      }
+      canvas.drawPath(
+        path,
         Paint()
           ..shader = ui.Gradient.linear(
-            Offset(left ? 0 : size.width, 0),
-            Offset(left ? dp : size.width - dp, 0),
-            [color.withValues(alpha: alpha), color.withValues(alpha: 0)],
-          ),
+            Offset(edgeX, 0),
+            Offset(edgeX + dir * w, 0),
+            colors,
+            stops,
+          )
+          ..isAntiAlias = true,
       );
+
+      // Crisp inner edge bar along the middle 30% of the screen edge.
+      final barW = 3.0 * scale;
+      final barTop = size.height * 0.35;
+      final barBottom = size.height * 0.65;
+      final barRect = left
+          ? Rect.fromLTRB(0, barTop, barW, barBottom)
+          : Rect.fromLTRB(size.width - barW, barTop, size.width, barBottom);
+      final barColor = active
+          ? const Color(0xFFFF3B30).withValues(alpha: (nightStealth ? 0.70 : 0.95) * pulse)
+          : const Color(0xFFF59E0B).withValues(alpha: nightStealth ? 0.60 : 0.92);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(barRect, Radius.circular(barW / 2)),
+        Paint()..color = barColor,
+      );
+
+      if (active) _drawBsmLaneLine(canvas, left);
     }
 
-    if (state.leftBlindspot) side(true);
-    if (state.rightBlindspot) side(false);
+    side(true);
+    side(false);
+  }
+
+  /// Solidify the projected ego lane line on the conflict side to crimson.
+  void _drawBsmLaneLine(Canvas canvas, bool left) {
+    final idx = left ? 1 : 2;
+    if (idx >= state.laneLineX.length) return;
+    final pts = _projectLine(
+        state.laneLineX[idx], state.laneLineY[idx], state.laneLineZ[idx], 80);
+    if (pts.length < 2) return;
+    if (!nightStealth) {
+      _strokePolyline(
+        canvas,
+        pts,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..strokeWidth = 10
+          ..color = const Color(0xFFFF3B30).withValues(alpha: 0.45)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5)
+          ..isAntiAlias = true,
+      );
+    }
+    _strokePolyline(
+      canvas,
+      pts,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..strokeWidth = 3.5
+        ..color = const Color(0xFFFF3B30).withValues(alpha: nightStealth ? 0.75 : 0.98)
+        ..isAntiAlias = true,
+    );
   }
 
   // -- bottom state accent: regen/brake + runner --

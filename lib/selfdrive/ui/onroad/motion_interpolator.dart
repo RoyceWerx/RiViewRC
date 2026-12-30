@@ -9,6 +9,7 @@
 
 import 'dart:math' as math;
 
+import 'package:opview/common/transformations.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 /// Critically-damped spring step (exact solution, stable for any dt).
@@ -204,6 +205,22 @@ bool keepLiveTrack({
   return true;
 }
 
+
+/// Lead present flag. Demo/synthetic leads use 'status'; the live cereal
+/// radarState JSON (capnp to_dict) names the same flag 'present'.
+bool leadIsPresent(Map<String, dynamic>? lead) {
+  if (lead == null) return false;
+  return lead['status'] == true || lead['present'] == true;
+}
+
+/// True for a lead that came from cereal radarState (radar frame), as opposed
+/// to a demo/synthetic lead already expressed in the camera frame.
+bool _leadFromRadar(Map<String, dynamic> lead) =>
+    lead.containsKey('present') || lead.containsKey('radar');
+
+double _leadDRel(Map<String, dynamic> lead) =>
+    (_num(lead['dRel']) ?? 35.0) + (_leadFromRadar(lead) ? kRadarToCamera : 0.0);
+
 /// Collect the surrounding-vehicle set for [s] with stable ids.
 ///
 /// When [filteredOut] is given, ids of liveTracks points removed by the
@@ -220,8 +237,9 @@ List<RawTrack> collectRawTracks(UIState s, {Set<int>? filteredOut}) {
   if (s.liveTracks.isNotEmpty) {
     var i = 0;
     for (final t in s.liveTracks) {
-      final d = _num(t['dRel']);
+      var d = _num(t['dRel']);
       if (d == null) continue;
+      if (s.liveTracksFromRadar) d += kRadarToCamera;
       final idRaw = t['trackId'] ?? t['id'];
       final id = idRaw is num ? idRaw.toInt() : 1000 + i;
       final y = _num(t['yRel']) ?? 0.0;
@@ -256,11 +274,11 @@ List<RawTrack> collectRawTracks(UIState s, {Set<int>? filteredOut}) {
     }
     // Keep the radar leads visible even if the tracker list omitted them.
     final l1 = s.leadOne;
-    if (l1 != null && l1['status'] == true && !out.any((t) => t.isLead == true)) {
+    if (l1 != null && leadIsPresent(l1) && !out.any((t) => t.isLead == true)) {
       out.add(_leadRaw(l1, -1, true));
     }
     final l2 = s.leadTwo;
-    if (l2 != null && l2['status'] == true && !_leadPresent(out, l2)) {
+    if (l2 != null && leadIsPresent(l2) && !_leadPresent(out, l2)) {
       out.add(_leadRaw(l2, -2, false));
     }
     return out;
@@ -268,9 +286,9 @@ List<RawTrack> collectRawTracks(UIState s, {Set<int>? filteredOut}) {
 
   // Fallback: leads + demo/adjacent traffic + blind-spot flanks.
   final l1 = s.leadOne;
-  if (l1 != null && l1['status'] == true) out.add(_leadRaw(l1, -1, true));
+  if (l1 != null && leadIsPresent(l1)) out.add(_leadRaw(l1, -1, true));
   final l2 = s.leadTwo;
-  if (l2 != null && l2['status'] == true) out.add(_leadRaw(l2, -2, false));
+  if (l2 != null && leadIsPresent(l2)) out.add(_leadRaw(l2, -2, false));
 
   for (var i = 0; i < s.trafficVehicles.length; i++) {
     final raw = s.trafficVehicles[i];
@@ -300,7 +318,7 @@ RawTrack _leadRaw(Map<String, dynamic> lead, int fallbackId, bool isLead) {
   final id = (rid is num && rid >= 0) ? rid.toInt() : fallbackId;
   return RawTrack(
     id,
-    _num(lead['dRel']) ?? 35.0,
+    _leadDRel(lead),
     _num(lead['yRel']) ?? 0.0,
     _num(lead['vRel']) ?? 0.0,
     _num(lead['aRel']) ?? 0.0,
@@ -324,8 +342,8 @@ bool _leadPresent(List<RawTrack> out, Map<String, dynamic> lead) {
 }
 
 bool _matchesLead(Map<String, dynamic>? lead, double d, double y) {
-  if (lead == null || lead['status'] != true) return false;
-  final ld = _num(lead['dRel']);
+  if (lead == null || !leadIsPresent(lead)) return false;
+  final ld = lead['dRel'] == null ? null : _leadDRel(lead);
   final ly = _num(lead['yRel']) ?? 0.0;
   if (ld == null) return false;
   return (ld - d).abs() < 2.5 && (ly - y).abs() < 1.2;

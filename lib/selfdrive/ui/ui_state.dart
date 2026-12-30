@@ -96,6 +96,10 @@ class UIState extends ChangeNotifier {
   // `radarTracks` cereal service's `points`). Empty => fallback to leads.
   List<Map<String, dynamic>> liveTracks = const [];
 
+  /// True when [liveTracks] came from the radarTracks cereal service, whose
+  /// dRel is in the radar frame (needs kRadarToCamera).
+  bool liveTracksFromRadar = false;
+
   // Future Jetson YOLO sidecar detections (`jetlinkDetections`, or `objs`
   // embedded in a liveTracks message). Normalized road-cam boxes.
   List<YoloObject> yoloObjects = const [];
@@ -258,6 +262,7 @@ class UIState extends ChangeNotifier {
   /// Optional multi-lane tracks. Accepts a List of track maps, or a map with
   /// a `tracks` / `points` list. Also picks up embedded YOLO `objs`.
   void applyLiveTracks(dynamic payload) {
+    liveTracksFromRadar = false;
     List? list;
     if (payload is List) {
       list = payload;
@@ -281,6 +286,7 @@ class UIState extends ChangeNotifier {
   void applyRadarTracks(dynamic payload) {
     if (payload is Map && payload['points'] is List) {
       applyLiveTracks(payload['points']);
+      liveTracksFromRadar = true;
     }
   }
 

@@ -225,12 +225,12 @@ void main() {
       // Switch to blinkerConfirm scenario, then flip dock to Auto
       await tester.tap(find.byKey(const Key('scenario-blinkerConfirm')));
       await tester.pump();
-      expect(find.textContaining('Signal → to take turn'), findsOneWidget);
+      expect(find.textContaining('Signal → ·'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('dock-trigger-mode')));
       await tester.pump();
       expect(find.text('Auto'), findsOneWidget);
-      expect(find.textContaining('Turn right in'), findsOneWidget);
+      expect(find.textContaining('Turning → ·'), findsOneWidget);
 
       // Cycle Personality: Standard -> Aggressive -> Chill -> Standard
       expect(find.text('Standard'), findsOneWidget);
@@ -305,7 +305,7 @@ void main() {
       // Switch to Turn Slowdown so a turn cue is active
       await tester.tap(find.byKey(const Key('scenario-turnSlowdown')));
       await tester.pump();
-      expect(find.text('Slowing for turn · 15 mph'), findsOneWidget);
+      expect(find.text('Slowing · 15 mph'), findsOneWidget);
 
       // Enter Night Stealth
       await tester.tap(find.byKey(const Key('toggle-night-stealth')));
@@ -326,7 +326,7 @@ void main() {
 
       // Speed + turn cue stay razor sharp
       expect(find.text('mph'), findsOneWidget);
-      expect(find.text('Slowing for turn · 15 mph'), findsOneWidget);
+      expect(find.text('Slowing · 15 mph'), findsOneWidget);
 
       // Subtle exit target restores full HUD
       expect(find.byKey(const Key('exit-night-stealth')), findsOneWidget);

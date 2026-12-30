@@ -6,8 +6,7 @@
 // nav blinker-confirm is a separate upper banner so it never fights stock alerts.
 
 import 'package:flutter/material.dart';
-import 'package:opview/selfdrive/ui/nav_guided.dart';
-import 'package:opview/selfdrive/ui/onroad/nav_status_tag.dart';
+import 'package:opview/selfdrive/ui/onroad/intent_pill.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 // -- constants (alert_renderer.py:16-28) --
@@ -25,7 +24,6 @@ const _alertHeightSmall = 271.0;
 const _alertHeightMid = 420.0;
 
 // blinker-confirm banner (1080p reference) — sits under the speed header
-const _blinkerBorder = Color(0xFF4FA3FF);
 
 // alert size enum values from cereal
 const _sizeNone = 0;
@@ -48,12 +46,20 @@ const _alertColors = {
 class AlertRenderer extends StatelessWidget {
   final UIState uiState;
   final double scale;
+  final bool nightStealth;
 
-  const AlertRenderer({super.key, required this.uiState, required this.scale});
+  const AlertRenderer({
+    super.key,
+    required this.uiState,
+    required this.scale,
+    this.nightStealth = false,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final showBlinker = navGuidedHudMode(uiState.navGuided) == NavGuidedHudMode.blinkerConfirm;
+    // One compact intent / hold-reason pill (8-level priority) replaces the
+    // old blinker-confirm banner and the HUD cue / route-status pills.
+    final showBlinker = resolveIntentPill(uiState).visible;
     // full-screen stock alerts own the surface — suppress the nav banner
     final stockFull = uiState.alertSize == _sizeFull;
 
@@ -70,71 +76,19 @@ class AlertRenderer extends StatelessWidget {
     );
   }
 
-  /// Compact floating Tesla-FSD blinker-confirm pill so the horizon & intersection stay unobstructed.
+  /// Compact Intent & Hold-Reason pill under the speed readout.
   Widget _blinkerConfirmBanner() {
-    final text = formatNavGuidedBlinkerConfirmCue(
-      uiState.navGuided,
-      isMetric: uiState.isMetric,
-    );
     final m = _alertMargin * scale;
-
     return Positioned(
       left: m,
       right: m,
       top: 292 * scale,
       child: Align(
         alignment: Alignment.topCenter,
-        child: Container(
-          key: const Key('blinker-confirm-pill'),
-          constraints: BoxConstraints(maxWidth: 640 * scale),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xE8163A5F), Color(0xE80C223B)],
-            ),
-            borderRadius: BorderRadius.circular(24 * scale),
-            border: Border.all(color: _blinkerBorder, width: 2.0 * scale),
-            boxShadow: [
-              BoxShadow(
-                color: const Color(0x554FA3FF),
-                blurRadius: 20 * scale,
-                offset: Offset(0, 6 * scale),
-              ),
-              BoxShadow(
-                color: const Color(0x88000000),
-                blurRadius: 14 * scale,
-                offset: Offset(0, 4 * scale),
-              ),
-            ],
-          ),
-          padding: EdgeInsets.symmetric(
-            horizontal: 30 * scale,
-            vertical: 14 * scale,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 30 * scale,
-                  fontWeight: FontWeight.w600,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  letterSpacing: 0.2,
-                  height: 1.1,
-                ),
-              ),
-              if (uiState.navGuided.hasRouteStatus) ...[
-                SizedBox(height: 5 * scale),
-                NavRouteStatusRow(navGuided: uiState.navGuided, scale: scale),
-              ],
-            ],
-          ),
+        child: IntentPill(
+          uiState: uiState,
+          scale: scale,
+          nightStealth: nightStealth,
         ),
       ),
     );

@@ -191,7 +191,11 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
                           nightStealth: nightStealth,
                           hideJetlinkPill: ux != null && ux.telemetryStripOpen,
                         ),
-                        AlertRenderer(uiState: widget.uiState, scale: scale),
+                        AlertRenderer(
+                          uiState: widget.uiState,
+                          scale: scale,
+                          nightStealth: nightStealth,
+                        ),
                       ],
                     ),
                   ),
@@ -337,8 +341,10 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
     final camW = camConfig.width.toDouble();
     final camH = camConfig.height.toDouble();
 
-    // zoom: 2.0 for wide, 1.1 for road (augmented_road_view.py:177)
-    final zoom = isWideCamera ? 2.0 : 1.1;
+    // RiViewRC shows the WebRTC frame with BoxFit.cover and no texture zoom,
+    // so the overlay zoom is 1.0 (stock 1.1 / 2.0 zoom the video too).
+    // Real Dec 29 R1S fcamera frames: lane lines match the paint at 1.0.
+    final zoom = isWideCamera ? kWideOverlayZoom : kRoadOverlayZoom;
 
     // calibration: wide uses view_from_wide_calib, road uses view_from_calib (augmented_road_view.py:176)
     final calibration = isWideCamera ? _computeWideViewFromCalib() : _computeViewFromCalib();

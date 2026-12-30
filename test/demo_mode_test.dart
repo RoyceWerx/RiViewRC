@@ -45,28 +45,28 @@ void main() {
 
     await tester.tap(find.byKey(const Key('scenario-turnSlowdown')));
     await tester.pump();
-    expect(find.text('Slowing for turn · 15 mph'), findsOneWidget);
+    expect(find.text('Slowing · 15 mph'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('scenario-blinkerConfirm')));
     await tester.pump();
     // Imperial formatter renders 85 m as feet.
-    expect(find.textContaining('Signal → to take turn'), findsOneWidget);
+    expect(find.textContaining('Signal → ·'), findsOneWidget);
     await tester.tap(find.byKey(const Key('flick-blinker')));
     await tester.pump();
-    expect(find.textContaining('Signal → to take turn'), findsNothing);
-    expect(find.text('Slowing for turn · 15 mph'), findsOneWidget);
+    expect(find.textContaining('Signal → ·'), findsNothing);
+    expect(find.text('Slowing · 15 mph'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('scenario-autoCountdown')));
     await tester.pump();
-    expect(find.textContaining('Turn right in'), findsOneWidget);
+    expect(find.textContaining('Turning → ·'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('scenario-highwayExit')));
     await tester.pump();
-    expect(find.text('Slowing for exit · 40 mph'), findsOneWidget);
+    expect(find.text('Slowing · 40 mph'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('scenario-roundabout')));
     await tester.pump();
-    expect(find.text('Slowing for roundabout · 13 mph'), findsOneWidget);
+    expect(find.text('Roundabout · 13 mph'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('jetlink-toggle')));
     await tester.pump();
