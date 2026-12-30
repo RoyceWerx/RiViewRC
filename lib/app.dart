@@ -8,6 +8,8 @@ import 'package:opview/selfdrive/ui/onroad/augmented_road_view.dart';
 import 'package:opview/services/connection_manager.dart';
 import 'package:opview/selfdrive/ui/demo_mode.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
+import 'package:opview/services/nav_destination.dart';
+import 'package:opview/services/tough_spots.dart';
 
 class OpviewApp extends StatefulWidget {
   const OpviewApp({super.key});
@@ -20,6 +22,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
   late final UIState _uiState;
   late final HudUxController _uxController;
   late final ConnectionManager _connectionManager;
+  final NavShareBridge _navShareBridge = NavShareBridge();
 
   @override
   void initState() {
@@ -30,10 +33,24 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
     _connectionManager = ConnectionManager(_uiState);
     _connectionManager.start();
     ArPathShaderCache.preload();
+    ToughSpotStore.loadFromAsset();
+    _navShareBridge.start(onShared: _handleSharedNav);
+  }
+
+  Future<void> _handleSharedNav(String raw) async {
+    final dest = await parseGoogleMapsInput(raw);
+    if (dest == null) return;
+    await _submitNavDestination(dest);
+  }
+
+  Future<void> _submitNavDestination(NavDestination dest) async {
+    _uiState.setActiveDestination(dest);
+    await _connectionManager.sendNavDestination(dest.toSetNavDestinationJson());
   }
 
   @override
   void dispose() {
+    _navShareBridge.dispose();
     WidgetsBinding.instance.removeObserver(this);
     // async cleanup — best-effort, State.dispose() is sync
     _connectionManager.dispose();
@@ -71,6 +88,7 @@ class _OpviewAppState extends State<OpviewApp> with WidgetsBindingObserver {
             uxController: _uxController,
             uxSource: 'live',
             decodedFramesProvider: _connectionManager.getDecodedVideoFrames,
+            onSendNavDestination: _submitNavDestination,
             onDemoPressed: () {
               Navigator.of(context).push(
                 MaterialPageRoute<void>(

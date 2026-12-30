@@ -169,7 +169,7 @@ class HudRenderer extends StatelessWidget {
             colors: [HudColors.glassTop, HudColors.glassBottom],
           ),
           borderRadius: BorderRadius.circular(radius),
-          border: Border.all(color: accentBorder, width: 3.2 * scale),
+          border: Border.all(color: accentBorder, width: max(1.0, 2.2 * scale)),
           boxShadow: [
             BoxShadow(
               color: const Color(0x88000000),
@@ -236,6 +236,15 @@ class HudRenderer extends StatelessWidget {
                           fontWeight: FontWeight.w700,
                           fontFeatures: const [FontFeature.tabularFigures()],
                           height: 1.08,
+                          shadows: nightStealth
+                              ? null
+                              : [
+                                  Shadow(
+                                    color: const Color(0xBB000000),
+                                    blurRadius: 6 * scale,
+                                    offset: Offset(0, 1.5 * scale),
+                                  ),
+                                ],
                         ),
                       ),
                     ],
@@ -275,7 +284,12 @@ class HudRenderer extends StatelessWidget {
                   ? null
                   : [
                       Shadow(
-                        color: const Color(0x88000000),
+                        color: const Color(0xCC000000),
+                        blurRadius: 4 * scale,
+                        offset: Offset(0, 1.5 * scale),
+                      ),
+                      Shadow(
+                        color: const Color(0x99000000),
                         blurRadius: 18 * scale,
                         offset: Offset(0, 4 * scale),
                       ),

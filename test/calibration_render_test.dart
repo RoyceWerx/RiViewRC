@@ -21,6 +21,7 @@ import 'package:opview/selfdrive/ui/onroad/adaptive_ar.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_ux_controller.dart';
 import 'package:opview/selfdrive/ui/onroad/video_watchdog.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
+import 'package:opview/services/nav_destination.dart';
 
 const _dir = '/workspace/RiViewRC/calibration_out/frames';
 
@@ -409,6 +410,136 @@ void main() {
     uxLive.dispose();
     uxStale.dispose();
     wdStale.dispose();
+    await tester.pumpWidget(const SizedBox());
+    tester.view.reset();
+  });
+
+  testWidgets('render v5 turn-lane arrows + armed launch calibration frame',
+      (tester) async {
+    if (Platform.environment['CALIB_V5_RENDER'] != '1') return;
+    final fontLoader = FontLoader('Roboto');
+    final fontData = File('assets/fonts/Roboto.ttf').readAsBytesSync();
+    fontLoader.addFont(Future.value(ByteData.sublistView(fontData)));
+    await fontLoader.load();
+
+    Future<ui.Image> loadImg(String name) async {
+      final bytes = File('$_dir/$name.png').readAsBytesSync();
+      final codec = await tester.runAsync(() => ui.instantiateImageCodec(bytes));
+      return (await tester.runAsync(() => codec!.getNextFrame()))!.image;
+    }
+
+    final jTop = json.decode(File('$_dir/seg7_f1010.json').readAsStringSync())
+        as Map<String, dynamic>;
+    final jBot = json.decode(File('$_dir/seg5_f920.json').readAsStringSync())
+        as Map<String, dynamic>;
+    final frameTop = await loadImg('seg7_f1010');
+    final frameBot = await loadImg('seg5_f920');
+
+    // Top: Perspective-flat On-Asphalt Turn-Lane AR Arrows (<= 400 m)
+    final stateTop = _stateFrom(jTop);
+    stateTop.enabled = true;
+    stateTop.longActive = true;
+    stateTop.status = UIStatus.engaged;
+    stateTop.vEgo = 17.8; // ~40 mph
+    stateTop.vEgoCluster = 17.8;
+    stateTop.gearShifter = 'drive';
+    stateTop.applyJetlink({
+      'bigActive': true,
+      'fallbackActive': false,
+      'modelName': 'Springbock',
+      'frameTimeMs': 17.8,
+      'transport': 'usb',
+    });
+    stateTop.applyNavGuided({
+      'enabled': true,
+      'active': true,
+      'lanePrepActive': true,
+      'maneuverKind': 'exit',
+      'maneuverDirection': 'right',
+      'maneuverDistance': 210.0,
+      'targetSpeed': 15.6,
+      'routeSource': 'rivian_google_maps',
+      'lanes': [
+        {'directions': ['straight'], 'active': false},
+        {'directions': ['straight'], 'active': false},
+        {'directions': ['right'], 'active': true},
+      ],
+    });
+
+    // Bottom: Armed Launch Ready-to-Launch chevron at 0 mph in Drive
+    final stateBot = _stateFrom(jBot);
+    stateBot.enabled = false;
+    stateBot.status = UIStatus.disengaged;
+    stateBot.gearShifter = 'drive';
+    stateBot.vEgo = 0.0;
+    stateBot.vEgoCluster = 0.0;
+    stateBot.leadOne = null;
+    stateBot.liveTracks = const [];
+    stateBot.yoloObjects = const [];
+    stateBot.applyJetlink({
+      'bigActive': true,
+      'fallbackActive': false,
+      'modelName': 'Springbock',
+      'frameTimeMs': 16.5,
+      'transport': 'usb',
+    });
+    stateBot.activeDestination = const NavDestination(
+      lat: 39.9784,
+      lon: -86.1180,
+      name: 'US-31 Roundabout Loop',
+      etaMinutes: 14,
+      firstManeuver: 'Right onto US-31 N in 400 ft',
+    );
+
+    tester.view.physicalSize = const Size(1344, 1520);
+    tester.view.devicePixelRatio = 1.0;
+
+    final uxTop = HudUxController(persistPreferences: false);
+    final uxBot = HudUxController(persistPreferences: false);
+    final key = GlobalKey();
+
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(fontFamily: 'Roboto'),
+      home: RepaintBoundary(
+        key: key,
+        child: Column(
+          children: [
+            SizedBox(
+              width: 1344,
+              height: 760,
+              child: AugmentedRoadView(
+                uiState: stateTop,
+                uxController: uxTop,
+                background: RawImage(image: frameTop, fit: BoxFit.cover),
+              ),
+            ),
+            SizedBox(
+              width: 1344,
+              height: 760,
+              child: AugmentedRoadView(
+                uiState: stateBot,
+                uxController: uxBot,
+                background: RawImage(image: frameBot, fit: BoxFit.cover),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 120));
+
+    final boundary =
+        key.currentContext!.findRenderObject() as RenderRepaintBoundary;
+    final img = await tester.runAsync(() => boundary.toImage(pixelRatio: 1.0));
+    final png = await tester.runAsync(
+        () => img!.toByteData(format: ui.ImageByteFormat.png));
+    File('/workspace/RiViewRC/calibration_out/cal_v5_lanes_launch.png')
+        .writeAsBytesSync(png!.buffer.asUint8List());
+
+    uxTop.dispose();
+    uxBot.dispose();
+    stateTop.dispose();
+    stateBot.dispose();
     await tester.pumpWidget(const SizedBox());
     tester.view.reset();
   });

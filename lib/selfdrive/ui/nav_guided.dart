@@ -12,6 +12,23 @@ enum NavManeuverKind { none, turn, exit, roundabout }
 /// Direction for blinker-confirm and Auto pre-action cues.
 enum NavManeuverDirection { none, left, right }
 
+/// Individual arrow direction inside a multi-lane turn-lane hint.
+enum NavLaneArrow { left, slightLeft, straight, slightRight, right, uturn }
+
+/// One lane in a Google Maps / navInstruction multi-lane guidance banner.
+class NavLaneHint {
+  final List<NavLaneArrow> directions;
+  final bool active;
+
+  const NavLaneHint({
+    required this.directions,
+    required this.active,
+  });
+
+  NavLaneArrow get primaryDirection =>
+      directions.isNotEmpty ? directions.first : NavLaneArrow.straight;
+}
+
 /// Parsed nav-guided state from opview_slim (defaults = feature idle / absent).
 class NavGuidedState {
   bool enabled;
@@ -36,6 +53,9 @@ class NavGuidedState {
   /// PR #10 highway-exit lane prep active.
   bool lanePrepActive;
 
+  /// Multi-lane turn/exit hints from navInstruction.lanes (left-to-right).
+  List<NavLaneHint> lanes;
+
   NavGuidedState({
     this.enabled = false,
     this.active = false,
@@ -51,6 +71,7 @@ class NavGuidedState {
     this.routeSource = '',
     this.blockReason = '',
     this.lanePrepActive = false,
+    this.lanes = const [],
   });
 
   /// Route source classification for the compact nav pill.
@@ -94,6 +115,7 @@ class NavGuidedState {
     routeSource = '';
     blockReason = '';
     lanePrepActive = false;
+    lanes = const [];
   }
 
   NavGuidedState copy() => NavGuidedState(
@@ -111,6 +133,7 @@ class NavGuidedState {
         routeSource: routeSource,
         blockReason: blockReason,
         lanePrepActive: lanePrepActive,
+        lanes: List<NavLaneHint>.unmodifiable(lanes),
       );
 }
 
@@ -281,6 +304,56 @@ int _int(dynamic v, [int fallback = 0]) {
   if (v is num) return v.round();
   if (v is String) return int.tryParse(v) ?? fallback;
   return fallback;
+}
+
+NavLaneArrow? parseNavLaneArrow(dynamic raw) {
+  if (raw is int) {
+    return switch (raw) {
+      1 => NavLaneArrow.left,
+      2 => NavLaneArrow.slightLeft,
+      3 => NavLaneArrow.straight,
+      4 => NavLaneArrow.slightRight,
+      5 => NavLaneArrow.right,
+      6 => NavLaneArrow.uturn,
+      _ => null,
+    };
+  }
+  if (raw is String) {
+    return switch (raw.trim().toLowerCase()) {
+      'left' || 'sharp left' || 'sharp_left' => NavLaneArrow.left,
+      'slight left' || 'slight_left' || 'slightleft' => NavLaneArrow.slightLeft,
+      'straight' || 'none' => NavLaneArrow.straight,
+      'slight right' || 'slight_right' || 'slightright' => NavLaneArrow.slightRight,
+      'right' || 'sharp right' || 'sharp_right' => NavLaneArrow.right,
+      'uturn' || 'u-turn' || 'u_turn' => NavLaneArrow.uturn,
+      _ => null,
+    };
+  }
+  return null;
+}
+
+/// Parse cereal navInstruction.lanes or opview_slim lanes list.
+List<NavLaneHint> parseNavLaneHints(dynamic raw) {
+  if (raw is! List) return const [];
+  final out = <NavLaneHint>[];
+  for (final item in raw) {
+    if (item is! Map) continue;
+    final rawDirs = item['directions'] ?? item['indications'] ?? item['arrows'];
+    final dirs = <NavLaneArrow>[];
+    if (rawDirs is List) {
+      for (final d in rawDirs) {
+        final parsed = parseNavLaneArrow(d);
+        if (parsed != null) dirs.add(parsed);
+      }
+    } else if (rawDirs != null) {
+      final parsed = parseNavLaneArrow(rawDirs);
+      if (parsed != null) dirs.add(parsed);
+    }
+    if (dirs.isEmpty) dirs.add(NavLaneArrow.straight);
+    final active = _bool(item['active'] ?? item['valid'] ?? item['recommended']);
+    out.add(NavLaneHint(directions: List.unmodifiable(dirs), active: active));
+  }
+  return List.unmodifiable(out);
 }
 
 /// Apply a raw JSON map into [target]. Missing/partial keys keep defaults.

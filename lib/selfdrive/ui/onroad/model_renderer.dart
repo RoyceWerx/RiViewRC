@@ -105,6 +105,180 @@ class AsphaltSlowdownBarSpec {
   }
 }
 
+
+// -- Perspective-flat on-asphalt Turn-Lane AR Arrows (<= 400 m) --
+
+class TurnLaneArrowSpec {
+  final List<NavLaneHint> lanes;
+  final double distanceM;
+  final double distanceFade; // 0..1 smooth distance envelope
+  final bool chronosFallback;
+
+  const TurnLaneArrowSpec({
+    required this.lanes,
+    required this.distanceM,
+    required this.distanceFade,
+    required this.chronosFallback,
+  });
+
+  Color get activeColor =>
+      chronosFallback ? const Color(0xFFF59E0B) : const Color(0xFF22D3EE);
+
+  double activeAlpha({required bool nightStealth}) =>
+      nightStealth ? 0.42 : 0.90;
+
+  double inactiveAlpha({required bool nightStealth}) =>
+      nightStealth ? 0.16 : 0.28;
+}
+
+/// Pure helper computing on-asphalt turn-lane AR arrows within 400 m of an
+/// intersection or exit. Falls back to a clean 3-lane row from navGuided
+/// maneuverDirection when navInstruction.lanes is empty.
+TurnLaneArrowSpec? computeTurnLaneArrowSpec(UIState state) {
+  final ng = state.navGuided;
+  final d = ng.maneuverDistance;
+  if (d <= 0.0 || d > 400.0) return null;
+
+  List<NavLaneHint> lanes = ng.lanes;
+  if (lanes.isEmpty) {
+    final hasDir = ng.maneuverDirection != NavManeuverDirection.none;
+    if (!ng.lanePrepActive && !(ng.enabled && hasDir)) return null;
+    if (!hasDir) return null;
+    if (ng.maneuverDirection == NavManeuverDirection.right) {
+      lanes = const [
+        NavLaneHint(directions: [NavLaneArrow.straight], active: false),
+        NavLaneHint(directions: [NavLaneArrow.straight], active: false),
+        NavLaneHint(directions: [NavLaneArrow.right], active: true),
+      ];
+    } else {
+      lanes = const [
+        NavLaneHint(directions: [NavLaneArrow.left], active: true),
+        NavLaneHint(directions: [NavLaneArrow.straight], active: false),
+        NavLaneHint(directions: [NavLaneArrow.straight], active: false),
+      ];
+    }
+  }
+
+  // Smooth fade-in from 400 -> 300 m, full visibility 25..300 m, fade-out < 18 m.
+  final farFade = ((400.0 - d) / 100.0).clamp(0.25, 1.0);
+  final nearFade = (d / 18.0).clamp(0.0, 1.0);
+  final fade = (farFade * nearFade).clamp(0.0, 1.0);
+  if (fade <= 0.02) return null;
+
+  final chronos = state.jetlink.present &&
+      state.jetlink.fallbackActive &&
+      !state.jetlink.bigActive;
+
+  return TurnLaneArrowSpec(
+    lanes: lanes,
+    distanceM: d,
+    distanceFade: fade,
+    chronosFallback: chronos,
+  );
+}
+
+// -- Armed Launch in Drive at 0 mph / Brake Hold --
+
+enum ArmedLaunchStatus { none, readyClear, holdVehicle, holdPedestrian }
+
+class ArmedLaunchSpec {
+  final ArmedLaunchStatus status;
+  final bool chronosFallback;
+  final double? obstacleDistanceM;
+
+  const ArmedLaunchSpec({
+    required this.status,
+    required this.chronosFallback,
+    this.obstacleDistanceM,
+  });
+
+  bool get isClear => status == ArmedLaunchStatus.readyClear;
+  bool get isHeld =>
+      status == ArmedLaunchStatus.holdVehicle ||
+      status == ArmedLaunchStatus.holdPedestrian;
+
+  Color get color {
+    if (isHeld) return const Color(0xFFF59E0B);
+    return chronosFallback
+        ? const Color(0xFFF59E0B)
+        : const Color(0xFF22D3EE);
+  }
+
+  double coreAlpha({required bool nightStealth}) =>
+      nightStealth ? 0.42 : 0.88;
+}
+
+/// Pure Level-2 safety helper for Armed Launch in Drive at 0 mph / Brake Hold.
+/// Suppresses teal launch chevron and shifts to amber hold whenever radarTracks,
+/// leadOne, or fresh jetlinkDetections sees a pedestrian or vehicle ahead.
+ArmedLaunchSpec? computeArmedLaunchSpec(UIState state) {
+  final gear = state.gearShifter.toLowerCase();
+  if (gear == 'park' || gear == 'reverse') return null;
+  if (state.vEgo >= 0.35) return null;
+
+  final hasRoute = state.activeDestination != null || state.navGuided.enabled;
+  if (!hasRoute) return null;
+
+  final chronos = state.jetlink.present &&
+      state.jetlink.fallbackActive &&
+      !state.jetlink.bigActive;
+
+  // 1. Check fresh YOLO detections for pedestrian / cyclist / crossing vehicle in forward corridor.
+  if (state.isYoloFresh()) {
+    for (final o in state.yoloObjects) {
+      if (o.conf < 0.35 || o.box.length < 4) continue;
+      final cx = 0.5 * (o.box[0] + o.box[2]);
+      final bottomY = o.box[3];
+      final inCorridor = cx >= 0.24 && cx <= 0.76 && bottomY >= 0.46;
+      if (!inCorridor) continue;
+      if (o.cls == 6 || o.cls == 5) {
+        return ArmedLaunchSpec(
+          status: ArmedLaunchStatus.holdPedestrian,
+          chronosFallback: chronos,
+        );
+      }
+      if (o.cls >= 1 && o.cls <= 4 && bottomY >= 0.56) {
+        return ArmedLaunchSpec(
+          status: ArmedLaunchStatus.holdVehicle,
+          chronosFallback: chronos,
+        );
+      }
+    }
+  }
+
+  // 2. Check leadOne within 12 m ahead.
+  final lead = state.leadOne;
+  if (lead != null && leadIsPresent(lead)) {
+    final d = (lead['dRel'] as num?)?.toDouble() ?? 999.0;
+    final y = (lead['yRel'] as num?)?.toDouble() ?? 0.0;
+    if (d > 0.0 && d < 12.0 && y.abs() < 2.5) {
+      return ArmedLaunchSpec(
+        status: ArmedLaunchStatus.holdVehicle,
+        chronosFallback: chronos,
+        obstacleDistanceM: d,
+      );
+    }
+  }
+
+  // 3. Check radarTracks / liveTracks within 12 m ahead in ego corridor.
+  for (final tr in state.liveTracks) {
+    final d = (tr['dRel'] as num?)?.toDouble() ?? 999.0;
+    final y = (tr['yRel'] as num?)?.toDouble() ?? 999.0;
+    if (d > 0.2 && d < 12.0 && y.abs() < 2.5) {
+      return ArmedLaunchSpec(
+        status: ArmedLaunchStatus.holdVehicle,
+        chronosFallback: chronos,
+        obstacleDistanceM: d,
+      );
+    }
+  }
+
+  return ArmedLaunchSpec(
+    status: ArmedLaunchStatus.readyClear,
+    chronosFallback: chronos,
+  );
+}
+
 /// Pure helper deciding when and where to project the asphalt slowdown /
 /// stop-line floor bar onto the real road surface.
 AsphaltSlowdownBarSpec? computeSlowdownBarSpec(UIState state) {
@@ -277,6 +451,8 @@ class ModelRendererPainter extends CustomPainter {
         // still draw the crisp speed-target label pill if slowdown is active.
         _drawSlowdownLabelOnly(canvas);
       }
+      _drawTurnLaneArrows(canvas);
+      _drawArmedLaunchChevron(canvas);
       _drawArTracks(canvas, size);
       _drawYoloBoxes(canvas, size);
       _drawBlindspotEdgeGlow(canvas, size);
@@ -844,6 +1020,239 @@ extension _CameraArOverlays on ModelRendererPainter {
           ..color = Colors.white.withValues(alpha: 0.10 * prob)
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4)
           ..isAntiAlias = true,
+      );
+    }
+  }
+
+
+  // -- Perspective-flat On-Asphalt Turn-Lane AR Arrows (<= 400 m) --
+  void _drawTurnLaneArrows(Canvas canvas) {
+    final spec = computeTurnLaneArrowSpec(state);
+    if (spec == null) return;
+    final dampedAlpha = snapshot?.turnLaneAlpha ?? 1.0;
+    final envAlpha = (spec.distanceFade * dampedAlpha * adaptiveAr.exitCarpetScale)
+        .clamp(0.0, 1.0);
+    if (envAlpha <= 0.02) return;
+
+    final lanes = spec.lanes;
+    final count = lanes.length;
+    if (count == 0) return;
+
+    const xBase = 18.0;
+    const xTip = 25.5;
+    const xMid = 22.0;
+    const laneWidth = 3.3;
+    final centerY = _pathYAt(xMid);
+    final halfSpan = (count - 1) * 0.5;
+
+    for (var i = 0; i < count; i++) {
+      final hint = lanes[i];
+      final yCenter = centerY + (i - halfSpan) * laneWidth;
+      final isActive = hint.active;
+      final baseColor = isActive ? spec.activeColor : _arSlate;
+      final rawAlpha = isActive
+          ? spec.activeAlpha(nightStealth: nightStealth)
+          : spec.inactiveAlpha(nightStealth: nightStealth);
+      final alpha = clampStealthAlpha(
+        rawAlpha * envAlpha,
+        0.45,
+        nightStealth: nightStealth,
+      );
+      if (alpha <= 0.02) continue;
+
+      // Subtle perspective-flat asphalt pad under active lane arrow
+      if (isActive) {
+        final p1 = _ground(xBase - 0.6, yCenter - 1.15);
+        final p2 = _ground(xBase - 0.6, yCenter + 1.15);
+        final p3 = _ground(xTip + 0.8, yCenter + 1.15);
+        final p4 = _ground(xTip + 0.8, yCenter - 1.15);
+        if (p1 != null && p2 != null && p3 != null && p4 != null) {
+          final pad = ui.Path()..addPolygon([p1, p2, p3, p4], true);
+          canvas.drawPath(
+            pad,
+            Paint()
+              ..color = baseColor.withValues(
+                alpha: clampStealthAlpha(
+                  (nightStealth ? 0.10 : 0.18) * envAlpha,
+                  0.18,
+                  nightStealth: nightStealth,
+                ),
+              ),
+          );
+        }
+      }
+
+      final strokePaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = isActive ? 3.2 : 2.1
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..color = baseColor.withValues(alpha: alpha);
+
+      for (final dir in hint.directions) {
+        _drawSingleAsphaltLaneArrow(canvas, dir, yCenter, xBase, xMid, xTip, strokePaint);
+      }
+    }
+  }
+
+  void _drawSingleAsphaltLaneArrow(
+    Canvas canvas,
+    NavLaneArrow dir,
+    double yCenter,
+    double xBase,
+    double xMid,
+    double xTip,
+    Paint paint,
+  ) {
+    final stemStart = _ground(xBase, yCenter);
+    if (stemStart == null) return;
+
+    switch (dir) {
+      case NavLaneArrow.straight:
+        final tip = _ground(xTip, yCenter);
+        final hl = _ground(xTip - 2.0, yCenter - 0.72);
+        final hr = _ground(xTip - 2.0, yCenter + 0.72);
+        if (tip == null || hl == null || hr == null) return;
+        canvas.drawLine(stemStart, tip, paint);
+        canvas.drawPath(
+          ui.Path()
+            ..moveTo(hl.dx, hl.dy)
+            ..lineTo(tip.dx, tip.dy)
+            ..lineTo(hr.dx, hr.dy),
+          paint,
+        );
+      case NavLaneArrow.left:
+      case NavLaneArrow.slightLeft:
+        final bend = _ground(xMid, yCenter);
+        final shift = dir == NavLaneArrow.left ? -1.15 : -0.78;
+        final tipX = dir == NavLaneArrow.left ? xMid + 1.4 : xTip - 0.4;
+        final tip = _ground(tipX, yCenter + shift);
+        final h1 = _ground(tipX + 0.9, yCenter + shift + 0.55);
+        final h2 = _ground(tipX - 1.1, yCenter + shift + 0.55);
+        if (bend == null || tip == null || h1 == null || h2 == null) return;
+        canvas.drawPath(
+          ui.Path()
+            ..moveTo(stemStart.dx, stemStart.dy)
+            ..lineTo(bend.dx, bend.dy)
+            ..lineTo(tip.dx, tip.dy),
+          paint,
+        );
+        canvas.drawPath(
+          ui.Path()
+            ..moveTo(h1.dx, h1.dy)
+            ..lineTo(tip.dx, tip.dy)
+            ..lineTo(h2.dx, h2.dy),
+          paint,
+        );
+      case NavLaneArrow.right:
+      case NavLaneArrow.slightRight:
+        final bend = _ground(xMid, yCenter);
+        final shift = dir == NavLaneArrow.right ? 1.15 : 0.78;
+        final tipX = dir == NavLaneArrow.right ? xMid + 1.4 : xTip - 0.4;
+        final tip = _ground(tipX, yCenter + shift);
+        final h1 = _ground(tipX + 0.9, yCenter + shift - 0.55);
+        final h2 = _ground(tipX - 1.1, yCenter + shift - 0.55);
+        if (bend == null || tip == null || h1 == null || h2 == null) return;
+        canvas.drawPath(
+          ui.Path()
+            ..moveTo(stemStart.dx, stemStart.dy)
+            ..lineTo(bend.dx, bend.dy)
+            ..lineTo(tip.dx, tip.dy),
+          paint,
+        );
+        canvas.drawPath(
+          ui.Path()
+            ..moveTo(h1.dx, h1.dy)
+            ..lineTo(tip.dx, tip.dy)
+            ..lineTo(h2.dx, h2.dy),
+          paint,
+        );
+      case NavLaneArrow.uturn:
+        final top = _ground(xTip - 1.2, yCenter);
+        final across = _ground(xTip - 1.2, yCenter - 0.95);
+        final ret = _ground(xBase + 1.5, yCenter - 0.95);
+        if (top == null || across == null || ret == null) return;
+        canvas.drawPath(
+          ui.Path()
+            ..moveTo(stemStart.dx, stemStart.dy)
+            ..lineTo(top.dx, top.dy)
+            ..lineTo(across.dx, across.dy)
+            ..lineTo(ret.dx, ret.dy),
+          paint,
+        );
+    }
+  }
+
+  // -- Armed Launch Ready-to-Launch Chevron at 0 mph in Drive --
+  void _drawArmedLaunchChevron(Canvas canvas) {
+    final spec = computeArmedLaunchSpec(state);
+    if (spec == null) return;
+
+    final pulse = snapshot?.armedLaunchPulse ?? _pulse(1.15);
+    final baseAlpha = clampStealthAlpha(
+      spec.coreAlpha(nightStealth: nightStealth) * (0.58 + 0.42 * pulse),
+      0.45,
+      nightStealth: nightStealth,
+    );
+
+    if (spec.isHeld) {
+      // Level 2 Safety: suppress teal launch chevron and draw calm amber hold bar.
+      const xHold = 4.8;
+      final yc = _pathYAt(xHold);
+      final left = _ground(xHold, yc - 0.95);
+      final right = _ground(xHold, yc + 0.95);
+      if (left == null || right == null) return;
+      canvas.drawLine(
+        left,
+        right,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.5
+          ..strokeCap = StrokeCap.round
+          ..color = spec.color.withValues(alpha: baseAlpha),
+      );
+      return;
+    }
+
+    // Clear path: project 2 subtle stacked perspective-flat chevrons at 4.8 m & 6.6 m.
+    for (var i = 0; i < 2; i++) {
+      final xBack = 4.8 + i * 1.65;
+      final xTip = xBack + 1.15;
+      final yc = _pathYAt(xTip);
+      final halfW = 0.82 - i * 0.08;
+      final l = _ground(xBack, yc - halfW);
+      final tip = _ground(xTip, yc);
+      final r = _ground(xBack, yc + halfW);
+      if (l == null || tip == null || r == null) continue;
+      final layerAlpha = clampStealthAlpha(
+        baseAlpha * (i == 0 ? 0.72 : 1.0),
+        0.45,
+        nightStealth: nightStealth,
+      );
+      final chevronPath = ui.Path()
+        ..moveTo(l.dx, l.dy)
+        ..lineTo(tip.dx, tip.dy)
+        ..lineTo(r.dx, r.dy);
+      if (!nightStealth) {
+        canvas.drawPath(
+          chevronPath,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 7.5
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..color = spec.color.withValues(alpha: layerAlpha * 0.24)
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4),
+        );
+      }
+      canvas.drawPath(
+        chevronPath,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.0
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..color = spec.color.withValues(alpha: layerAlpha),
       );
     }
   }

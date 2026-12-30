@@ -79,6 +79,9 @@ class _FakeTransport implements Transport {
   }
 
   @override
+  Future<bool> sendData(String payload) async => true;
+
+  @override
   Future<int?> getDecodedVideoFrames() async => null;
 
   void emitState(TransportState s) => _stateCtrl.add(s);

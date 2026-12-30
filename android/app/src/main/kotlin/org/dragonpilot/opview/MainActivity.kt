@@ -1,6 +1,7 @@
 package org.dragonpilot.opview
 
 import android.content.Context
+import android.content.Intent
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -24,6 +25,9 @@ class MainActivity: FlutterActivity() {
     private val WAKE_LOCK_CHANNEL = "org.dragonpilot.opview/wake_lock"
     private val STEREO_CHIMES_CHANNEL = "org.dragonpilot.opview/stereo_chimes"
     private val AMBIENT_LIGHT_CHANNEL = "org.dragonpilot.opview/ambient_light"
+    private val NAV_SHARE_CHANNEL = "org.dragonpilot.opview/nav_share"
+    private var navShareChannel: MethodChannel? = null
+    private var pendingSharedNav: String? = null
     private var ambientLightListener: SensorEventListener? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -34,11 +38,48 @@ class MainActivity: FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        captureSharedNavIntent(intent)
         // Ensure the app-specific external files dir exists so Dart can mirror
         // flagged moments there for `adb pull` (no storage permission needed).
         try {
             getExternalFilesDir(null)
         } catch (_: Exception) {
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val shared = extractSharedNavText(intent)
+        if (shared != null) {
+            val ch = navShareChannel
+            if (ch != null) {
+                ch.invokeMethod("onSharedNav", shared)
+            } else {
+                pendingSharedNav = shared
+            }
+        }
+    }
+
+    private fun captureSharedNavIntent(intent: Intent?) {
+        val shared = extractSharedNavText(intent)
+        if (shared != null) {
+            pendingSharedNav = shared
+        }
+    }
+
+    private fun extractSharedNavText(intent: Intent?): String? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                if (!text.isNullOrEmpty()) text else null
+            }
+            Intent.ACTION_VIEW -> {
+                val data = intent.dataString?.trim()
+                if (!data.isNullOrEmpty()) data else null
+            }
+            else -> null
         }
     }
 
@@ -96,6 +137,18 @@ class MainActivity: FlutterActivity() {
                     stopAmbientLightSensor()
                 }
             })
+
+        val shareCh = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NAV_SHARE_CHANNEL)
+        navShareChannel = shareCh
+        shareCh.setMethodCallHandler { call, result ->
+            if (call.method == "getInitialSharedNav") {
+                val initial = pendingSharedNav
+                pendingSharedNav = null
+                result.success(initial)
+            } else {
+                result.notImplemented()
+            }
+        }
     }
 
     private fun stopAmbientLightSensor() {

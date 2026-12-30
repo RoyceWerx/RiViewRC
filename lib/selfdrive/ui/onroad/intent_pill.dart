@@ -14,6 +14,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:opview/selfdrive/ui/nav_guided.dart';
+import 'package:opview/selfdrive/ui/onroad/model_renderer.dart';
 import 'package:opview/selfdrive/ui/ui_state.dart';
 
 enum IntentPillTier {
@@ -23,6 +24,8 @@ enum IntentPillTier {
   speedGateHold,
   driverOverride,
   staleNav,
+  armedLaunchHold,
+  armedLaunchReady,
   blinkerConfirm,
   preAction,
   lanePrep,
@@ -150,6 +153,26 @@ IntentPillModel resolveIntentPill(UIState s) {
   if (ng.blockReasonKey == 'stale_nav') {
     return const IntentPillModel(IntentPillTier.staleNav, 'Nav Re-syncing');
   }
+  // Armed Launch at 0 mph in Drive (Level 2 explicit go-ahead cue)
+  final launch = computeArmedLaunchSpec(s);
+  if (launch != null) {
+    if (launch.status == ArmedLaunchStatus.holdPedestrian) {
+      return const IntentPillModel(
+        IntentPillTier.armedLaunchHold,
+        'Hold: Pedestrian Ahead',
+      );
+    }
+    if (launch.status == ArmedLaunchStatus.holdVehicle) {
+      return const IntentPillModel(
+        IntentPillTier.armedLaunchHold,
+        'Hold: Clear Ahead',
+      );
+    }
+    return const IntentPillModel(
+      IntentPillTier.armedLaunchReady,
+      'Clear to go? Engage / Tap Resume',
+    );
+  }
   // P5 blinker confirm
   if (ng.enabled && ng.awaitingConfirm) {
     if (roundabout) {
@@ -221,6 +244,7 @@ _PillStyle _styleFor(IntentPillTier t, bool chronos) {
       return const _PillStyle(
           Color(0xFFFF453A), Color(0xE8471512), Color(0xE82B0B09),
           borderWidth: 2.2, pulseHz: 2.6);
+    case IntentPillTier.armedLaunchHold:
     case IntentPillTier.roadEdgeHold:
     case IntentPillTier.speedGateHold:
       return const _PillStyle(
@@ -243,6 +267,14 @@ _PillStyle _styleFor(IntentPillTier t, bool chronos) {
       return const _PillStyle(
           Color(0xFF2DD4BF), Color(0xDC0E2E36), Color(0xDC091D24),
           borderWidth: 1.6);
+    case IntentPillTier.armedLaunchReady:
+      return _PillStyle(
+        chronos ? const Color(0xFFF59E0B) : const Color(0xFF22D3EE),
+        const Color(0xEB091A22),
+        const Color(0xEB061118),
+        borderWidth: 1.2,
+        pulseHz: 1.15,
+      );
     case IntentPillTier.slowdown:
       return const _PillStyle(
           Color(0xB322D3EE), Color(0xD40E2738), Color(0xD4091926));

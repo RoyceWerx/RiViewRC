@@ -16,6 +16,8 @@ import 'package:opview/selfdrive/ui/ui_state.dart';
 import 'package:opview/selfdrive/ui/onroad/adaptive_ar.dart';
 import 'package:opview/selfdrive/ui/onroad/video_watchdog.dart';
 import 'package:opview/services/auto_stealth.dart';
+import 'package:opview/services/nav_destination.dart';
+import 'package:opview/services/tough_spots.dart';
 import 'package:opview/selfdrive/ui/onroad/model_renderer.dart';
 import 'package:opview/services/stereo_chimes.dart';
 import 'package:opview/selfdrive/ui/onroad/hud_renderer.dart';
@@ -72,6 +74,12 @@ class AugmentedRoadView extends StatefulWidget {
   /// Optional async provider returning WebRTC inbound-rtp framesDecoded count.
   final Future<int?> Function()? decodedFramesProvider;
 
+  /// Optional callback to send locked setNavDestination JSON to comma four.
+  final Future<void> Function(NavDestination dest)? onSendNavDestination;
+
+  /// Optional override list of Known Tough Spots (defaults to ToughSpotStore.cached).
+  final List<ToughSpot>? toughSpots;
+
   const AugmentedRoadView({
     super.key,
     required this.uiState,
@@ -87,6 +95,8 @@ class AugmentedRoadView extends StatefulWidget {
     this.stereoChimeEngine,
     this.videoWatchdog,
     this.decodedFramesProvider,
+    this.onSendNavDestination,
+    this.toughSpots,
   });
 
   @override
@@ -349,6 +359,8 @@ class _AugmentedRoadViewState extends State<AugmentedRoadView>
                   onChromeInteraction: _adaptiveAr.notifyUserInteraction,
                   scenarioLabel: widget.scenarioLabel,
                   bottomInset: widget.uxBottomInset,
+                  onSendNavDestination: widget.onSendNavDestination,
+                  toughSpots: widget.toughSpots,
                 ),
 
               // layer 3: Tesla-FSD / Rivian-dark standby & connection screen

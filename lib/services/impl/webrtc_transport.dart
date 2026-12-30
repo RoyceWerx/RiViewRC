@@ -45,6 +45,9 @@ class WebRTCTransport implements Transport {
   }
 
   @override
+  Future<bool> sendData(String payload) => _client.sendData(payload);
+
+  @override
   Future<bool> restartIce() => _client.restartIce();
 
   @override
